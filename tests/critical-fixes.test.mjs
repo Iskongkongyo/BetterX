@@ -10,7 +10,10 @@ class Article {
     this.classList = { contains: key => classes.has(key), add: key => classes.add(key), remove: key => classes.delete(key) };
   }
   querySelector() { return null; }
-  querySelectorAll(selector) { return selector === '[data-testid="tweetText"]' ? [{ innerText: this.text }] : []; }
+  querySelectorAll(selector) {
+    return selector === '[data-testid="tweetText"]'
+      ? [{ innerText: this.text, closest: () => this, querySelector: () => null }] : [];
+  }
 }
 
 {

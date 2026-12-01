@@ -452,17 +452,28 @@
       const outer = articleFor('730001', 'Outer post');
       const inner = articleFor('730002', 'Embedded post');
       const permalink = outer.querySelector('a[href*="/status/"]');
+      inner.querySelector('a[href="/author"]').setAttribute('href', '/embedded');
+      inner.querySelector('a[href*="/status/"]').setAttribute('href', '/embedded/status/730002');
+      inner.insertAdjacentHTML('beforeend', '<img src="https://pbs.twimg.com/profile_images/embedded.png"><img src="https://pbs.twimg.com/media/embedded-post.jpg">');
       outer.append(inner, permalink);
+      outer.insertAdjacentHTML('beforeend', '<img src="https://pbs.twimg.com/profile_images/outer.png">');
       document.querySelector('main [data-testid="primaryColumn"]').append(outer);
       try {
         api.captureArticle(outer);
         api.captureArticle(inner);
         await api.state.dbWriteQueue;
         const saved = await api.dbGetAllPosts();
-        for (const [id, article] of [['730001', outer], ['730002', inner]]) {
-          assert(saved.some(post => post.id === id && post.url.endsWith('/author/status/' + id)), 'Missing capture for ' + id);
+        for (const [id, username, article] of [['730001', 'author', outer], ['730002', 'embedded', inner]]) {
+          assert(saved.some(post => post.id === id && post.url.endsWith('/' + username + '/status/' + id)), 'Missing capture for ' + id);
           assert(api.findStatusArticle(id) === article, 'Navigation resolved the wrong article for ' + id);
         }
+        const outerRecord = saved.find(post => post.id === '730001');
+        const innerRecord = saved.find(post => post.id === '730002');
+        assert(outerRecord.username === '@author' && outerRecord.text === 'Outer post'
+          && !outerRecord.hasImage && !outerRecord.hasVideo && !outerRecord.mediaThumbs.length
+          && outerRecord.avatarUrl.endsWith('/outer.png'), 'The outer capture inherited content from the embedded post');
+        assert(innerRecord.username === '@embedded' && innerRecord.text === 'Embedded post' && innerRecord.hasImage,
+          'The embedded post lost its own author, text or image');
         outer.querySelector('[data-testid="tweetText"]').innerHTML = '<a href="/linked/status/730003"><time>quoted</time></a>';
         const mediaLink = document.createElement('a');
         mediaLink.href = '/author/status/730001/photo/1';
@@ -475,6 +486,33 @@
         mediaLink.remove();
         assert(api.getStatusLink(outer) === null, 'The outer post borrowed an ID from embedded content');
       } finally { outer.remove(); }
+    });
+    await check('the observer captures newly wrapped posts with downloads disabled', async () => {
+      const outer = articleFor('730011', 'Already present');
+      const inner = articleFor('730012', 'Inserted inside a new wrapper');
+      const wrapper = document.createElement('section');
+      wrapper.append(inner);
+      const settings = api.state.settings;
+      api.state.settings = { ...settings, mediaDownload: false, hideAds: false, hideAdultSpam: false,
+        adultSpamCustomRulesEnabled: false, skipSources: [] };
+      document.querySelector('main [data-testid="primaryColumn"]').append(outer);
+      try {
+        api.captureArticle(outer);
+        api.startObserver();
+        outer.append(wrapper);
+        for (let attempt = 0; attempt < 50 && !api.state.posts.some(post => post.id === '730012'); attempt++) {
+          await sleep(20);
+        }
+        await api.state.dbWriteQueue;
+        const saved = await api.dbGetAllPosts();
+        assert(saved.some(post => post.id === '730012' && post.text === 'Inserted inside a new wrapper'),
+          'The observer missed the newly wrapped article with downloads disabled');
+        assert(!inner.querySelector('.BetterX-download-controls'), 'The disabled download feature injected a control');
+      } finally {
+        api.state.observer?.disconnect();api.state.observerCleanup?.();api.state.viewObserver?.disconnect();
+        api.state.settings = settings;
+        outer.remove();
+      }
     });
   } catch (error) {
     results.push({ name: 'browser setup', passed: false, error: String(error.stack || error) });

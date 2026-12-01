@@ -206,27 +206,26 @@
     }
     // 某些移动端/Violentmonkey 环境会把真实 video.twimg.com 地址直接留在 video.src，
     // 无需等待 GraphQL；blob: 地址仍交给后面的按需单帖查询处理。
-    article.querySelectorAll('video').forEach((video) => {
+    getPostElements(article, 'video').forEach((video) => {
       const directUrl = safeHttpsUrl(video.currentSrc || video.src || video.getAttribute('src') || '', ['video.twimg.com']);
       if (!directUrl) return;
       if (/video\.twimg\.com\/tweet_video\//i.test(directUrl)) addGif(directUrl);
       else if (/video\.twimg\.com\/(?:ext_tw_video|amplify_tw_video|amplify_video)\//i.test(directUrl)) addVideo(directUrl);
     });
     // DOM 兜底：图片（仅正文媒体，排除头像/表情/卡片图标）
-    article.querySelectorAll('[data-testid="tweetPhoto"] img, img[src*="pbs.twimg.com/media/"]').forEach((img) => {
+    getPostElements(article, '[data-testid="tweetPhoto"] img, img[src*="pbs.twimg.com/media/"]').forEach((img) => {
       const src = img.currentSrc || img.src || '';
       if (AGE_PLACEHOLDER_RE.test(src)) return; // X 年龄限制通用占位图，不是真实媒体，跳过
       if (/pbs\.twimg\.com\/media\//.test(src)) addPhoto(src);
     });
     // DOM 兜底：GIF（由 tweet_video_thumb 海报推导 mp4）
-    article.querySelectorAll('video[poster]').forEach((v) => {
+    getPostElements(article, 'video[poster]').forEach((v) => {
       const poster = v.getAttribute('poster') || '';
       const g = poster.match(/tweet_video_thumb\/([A-Za-z0-9_-]+)\.(?:jpg|png|webp)/);
       if (g) addGif('https://video.twimg.com/tweet_video/' + g[1] + '.mp4');
     });
-    // 嵌套引用帖的视频只有 blob: 播放地址，但其海报仍带稳定的媒体 ID。
-    // 用网络响应中建立的海报映射找回真实 MP4，不依赖外层 / 内层帖子 ID 是否一致。
-    article.querySelectorAll(
+    // 同一 article 内的引用卡片也可能只有 blob: 播放地址，通过稳定的海报 ID 恢复 MP4。
+    getPostElements(article,
       'video[poster], img[src*="/amplify_tw_video_thumb/"], img[src*="/amplify_video_thumb/"], '
       + 'img[src*="/ext_tw_video_thumb/"], img[src*="/tweet_video_thumb/"]'
     ).forEach((element) => {
@@ -752,12 +751,12 @@
   }
 
   function articleMayContainVideo(article) {
-    if (!article || !article.querySelector) return false;
-    return !!article.querySelector(
+    if (!article?.querySelectorAll) return false;
+    return Boolean(findTopLevelArticleElement(article,
       'video, [data-testid="videoComponent"], [data-testid="videoPlayer"], [data-testid="playButton"], '
       + 'img[src*="ext_tw_video_thumb"], img[src*="amplify_tw_video_thumb"], '
       + 'img[src*="amplify_video_thumb"], img[src*="tweet_video_thumb"]'
-    );
+    ));
   }
 
   function needsOnDemandVideoLookup(article, statusId) {
@@ -1383,22 +1382,24 @@
 
   const downloadControlsByArticle = new WeakMap();
 
-  function injectDownloadButtons(scope) {
+  function injectDownloadButtons(scope, includeNested = true) {
     if (!state.settings.mediaDownload) return;
     const root = (scope && scope.querySelectorAll) ? scope : document;
-    const descendants = root.querySelectorAll('article');
+    const descendants = includeNested ? root.querySelectorAll('article') : [];
     const articles = root.matches?.('article') ? [root, ...descendants] : descendants;
     articles.forEach((article) => {
       if (article.closest('#BetterX-root')) return;
       const statusId = isDownloadExcludedArticle(article) ? '' : getDownloadPostIdentity(article).id;
       const hasMedia = statusId && (mediaRegistry.has(statusId) || cardRegistry.has(statusId) ||
         findTopLevelArticleElement(article, '[data-testid="tweetPhoto"], [data-testid="videoComponent"], [data-testid="videoPlayer"], img[src*="pbs.twimg.com/media/"], video[poster]'));
-      // 只保留当前 article 绑定过事件的控件。DOM 副本没有这些事件，嵌套帖子的控件归它自己的 article 管理。
-      const boundControls = downloadControlsByArticle.get(article);
+      // 外壳和任一按钮都可能被单独替换。只有控件及其两个按钮仍是原节点时才复用。
+      const bound = downloadControlsByArticle.get(article);
+      const intact = bound && bound.controls.childElementCount === 2
+        && bound.button.parentElement === bound.controls && bound.cancel.parentElement === bound.controls;
       let existingControls;
       for (const control of article.querySelectorAll('.BetterX-download-controls')) {
         if (control.closest('article') !== article) continue;
-        if (hasMedia && control === boundControls) existingControls = control;
+        if (hasMedia && intact && control === bound.controls) existingControls = control;
         else control.remove();
       }
       if (!hasMedia) {
@@ -1431,7 +1432,7 @@
       }, true);
       controls.append(btn, cancel);
       localizeBetterXTree(controls);
-      downloadControlsByArticle.set(article, controls);
+      downloadControlsByArticle.set(article, { controls, button: btn, cancel });
       placeDownloadControls(article, controls);
     });
     scheduleDownloadUiRefresh();
