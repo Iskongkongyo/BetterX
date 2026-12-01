@@ -204,6 +204,9 @@
       const inner=outer.querySelector('article');
       const own=article=>[...article.querySelectorAll('.BetterX-download-controls')].filter(control=>control.closest('article')===article);
       try{
+        api.injectDownloadButtons(outer);
+        assert(own(outer).length===0 && own(inner).length===1,'Only the embedded post has media');
+        api.registerMedia('420001',[photo('outerPostMetadata')]);
         for(let pass=0;pass<5;pass++){api.injectDownloadButtons(inner);api.injectDownloadButtons(outer);api.injectDownloadButtons(document);}
         await sleep(400);
         const outerCount=outer.querySelectorAll('[data-outer-group] > .BetterX-download-controls').length;
@@ -213,7 +216,6 @@
         assert(own(outer).length===1 && own(inner).length===1,'Each article must own exactly one control');
         assert(own(outer)[0].dataset.statusId==='420001' && own(inner)[0].dataset.statusId==='420002',
           'The controls must use their own article IDs');
-        api.registerMedia('420001',[photo('outerPostMetadata')]);
         click(own(outer)[0].querySelector('.BetterX-dl-btn'));
         const job=await waitForJob(api,'420001');
         assert(job.postDate==='2026-11-25T00:00:00Z','An embedded timestamp leaked into the outer download');
@@ -224,6 +226,36 @@
         assert(own(outer).length===0 && own(inner).length===1,'The outer article must not fall back to the embedded ID');
         return {outerCount,innerCount,downloadIdentityVerified:true};
       }finally{clearJobs(api);io.restore();outer.remove();}
+    });
+
+    await check('download controls retain one working SVG button when the action row is cloned',async()=>{
+      configure(api);
+      const article=makePost(api,'420003',[photo('clonedRow')]);
+      const row=article.querySelector('[role="group"]');
+      const control=row.querySelector('.BetterX-download-controls');
+      const button=control.querySelector('.BetterX-dl-btn');
+      const icon=button.querySelector('svg');
+      try{
+        assert(icon && button.getAttribute('aria-label'),'The idle download button needs an icon and an accessible name');
+        assert(api.state.downloadPillEl.querySelector('svg')?.isEqualNode(icon),'The download task indicator should use the same icon');
+        row.prepend(control.cloneNode(true));
+        api.injectDownloadButtons(article);
+        api.refreshDownloadUi();
+        assert(row.querySelectorAll('.BetterX-download-controls').length===1 && row.contains(control),'A rescan must keep the bound control and remove its copy');
+        assert(button.querySelector('svg')===icon,'Refreshing the idle control replaced the SVG');
+
+        api.startObserver();
+        const replacement=row.cloneNode(true);
+        const copy=replacement.querySelector('.BetterX-download-controls');
+        row.replaceWith(replacement);
+        for(let attempt=0;copy.isConnected && attempt<100;attempt++) await sleep(20);
+        assert(replacement.querySelectorAll('.BetterX-download-controls').length===1,'The replacement row should contain one control');
+        replacement.querySelector('.BetterX-dl-btn').dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,shiftKey:true}));
+        assert(picker(),'Shift+click on the replacement button should open the media picker');
+      }finally{
+        api.state.observer?.disconnect();api.state.observerCleanup?.();api.state.viewObserver?.disconnect();
+        api.closeDownloadMediaPicker();article.remove();
+      }
     });
 
     await check('download controls stay in the action bar when the video player adds its progress group',async()=>{

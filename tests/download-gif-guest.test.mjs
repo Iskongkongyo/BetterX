@@ -138,7 +138,7 @@ assert.ok(!controlClasses.has('floating'));
 placementApi.placeDownloadControls(article, controls);
 assert.equal(row.insertCount, 1, '重复扫描时不应重新插入按钮，以免悬停闪烁或点击丢失');
 
-const buttonRenderStart = source.indexOf('  function renderDownloadButtonContent');
+const buttonRenderStart = source.indexOf('  const DOWNLOAD_ICON');
 const buttonRenderEnd = source.indexOf('  function renderDownloadTaskPopover', buttonRenderStart);
 assert.ok(buttonRenderStart >= 0 && buttonRenderEnd > buttonRenderStart, '找不到下载按钮内容渲染函数');
 const renderDownloadButtonContent = vm.runInNewContext(`(() => {
@@ -152,17 +152,20 @@ const button = {
   set innerHTML(value) { replacementCount++; currentContent = { html: value }; },
   set textContent(value) { replacementCount++; currentContent = { text: value }; },
 };
-renderDownloadButtonContent(button, '⬇', true);
-const downloadedIcon = currentContent;
-for (let i = 0; i < 100; i++) renderDownloadButtonContent(button, '⬇', true);
-assert.equal(currentContent, downloadedIcon, '反复刷新时不应替换已下载图标，否则鼠标点击可能丢失');
+renderDownloadButtonContent(button);
+const idleIcon = currentContent;
+assert.match(idleIcon.html, /<svg[^>]*stroke="currentColor"/);
+for (let i = 0; i < 100; i++) renderDownloadButtonContent(button, '');
+assert.equal(currentContent, idleIcon, '反复刷新时不应替换图标，否则鼠标点击可能丢失');
 assert.equal(replacementCount, 1);
-renderDownloadButtonContent(button, '下载', false);
+renderDownloadButtonContent(button, '下载');
 const progressText = currentContent;
-renderDownloadButtonContent(button, '下载', false);
+renderDownloadButtonContent(button, '下载');
 assert.equal(currentContent, progressText, '下载进度文字未变时也不应重建内容');
-renderDownloadButtonContent(button, '完成', false);
+renderDownloadButtonContent(button, '完成');
 assert.equal(replacementCount, 3, '显示状态改变时仍应更新按钮内容');
+renderDownloadButtonContent(button);
+assert.deepEqual(currentContent, idleIcon, '结束后应恢复下载 SVG');
 
 const clickStart = source.indexOf('  async function handleDownloadClick');
 const clickEnd = source.indexOf('  function isDownloadExcludedArticle', clickStart);

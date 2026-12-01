@@ -825,14 +825,16 @@
     downloadUiRaf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(run) : setTimeout(run, 16);
   }
 
-  function renderDownloadButtonContent(button, label, downloadedBefore) {
-    const renderKey = downloadedBefore ? 'downloaded' : `text:${label}`;
+  const DOWNLOAD_ICON = '<svg class="BetterX-download-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5v11m-4-4 4 4 4-4M4.5 15.5v3a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-3"/></svg>';
+
+  function renderDownloadButtonContent(button, label = '') {
+    const renderKey = label ? `text:${label}` : 'icon';
     if (button.dataset.renderKey === renderKey) return;
     // 按下与松开之间替换 SVG 会让浏览器丢掉这次 click；进度刷新只更新变化的内容。
-    if (downloadedBefore) {
-      button.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 3h2v9.17l3.59-3.59L18 10l-6 6-6-6 1.41-1.42L11 12.17V3zM4 14v4a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-4h-2v4a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1v-4z"/></svg>';
-    } else {
+    if (label) {
       button.textContent = label;
+    } else {
+      button.innerHTML = DOWNLOAD_ICON;
     }
     button.dataset.renderKey = renderKey;
   }
@@ -902,8 +904,7 @@
       button.classList.toggle('is-downloaded', downloadedBefore);
       button.style.setProperty('--xv-download-progress', `${progress.percent * 3.6}deg`);
       renderDownloadButtonContent(button,
-        lookingUp ? uiText('获取中') : selecting ? uiText('选择中') : job && !downloadedBefore ? uiText(describeDownloadJob(job, true)) : '⬇',
-        downloadedBefore);
+        lookingUp ? uiText('获取中') : selecting ? uiText('选择中') : job && !downloadedBefore ? uiText(describeDownloadJob(job, true)) : '');
       button.title = lookingUp ? uiText('正在获取视频地址…') : selecting ? uiText('正在选择下载内容') : job && !downloadedBefore
         ? uiText(describeDownloadJob(job, false))
         : downloadedBefore ? `${uiText('已下载过媒体；点击可再次下载')} · ${uiText(DOWNLOAD_BUTTON_HINT)}`
@@ -1393,38 +1394,44 @@
     if (controls.parentElement !== article) article.appendChild(controls);
   }
 
+  const downloadControlsByArticle = new WeakMap();
+
   function injectDownloadButtons(scope) {
     if (!state.settings.mediaDownload) return;
     const root = (scope && scope.querySelectorAll) ? scope : document;
-    const articles = (root.matches && root.matches('article')) ? [root] : root.querySelectorAll('article');
+    const descendants = root.querySelectorAll('article');
+    const articles = root.matches?.('article') ? [root, ...descendants] : descendants;
     articles.forEach((article) => {
       if (article.closest('#BetterX-root')) return;
-      if (isDownloadExcludedArticle(article)) {
-        article.querySelectorAll('.BetterX-download-controls').forEach((control) => control.remove());
+      const statusId = isDownloadExcludedArticle(article) ? '' : getDownloadPostIdentity(article).id;
+      const hasMedia = statusId && (mediaRegistry.has(statusId) || cardRegistry.has(statusId) ||
+        findTopLevelArticleElement(article, '[data-testid="tweetPhoto"], [data-testid="videoComponent"], [data-testid="videoPlayer"], img[src*="pbs.twimg.com/media/"], video[poster]'));
+      // 只保留当前 article 绑定过事件的控件。DOM 副本没有这些事件，嵌套帖子的控件归它自己的 article 管理。
+      const boundControls = downloadControlsByArticle.get(article);
+      let existingControls;
+      for (const control of article.querySelectorAll('.BetterX-download-controls')) {
+        if (control.closest('article') !== article) continue;
+        if (hasMedia && control === boundControls) existingControls = control;
+        else control.remove();
+      }
+      if (!hasMedia) {
+        downloadControlsByArticle.delete(article);
         return;
       }
-      // 只认领本帖自己的控件：X 长文等页面会在帖子里嵌套 article，
-      // 用 querySelector 会把内嵌帖子的控件搬到外层操作栏，内嵌帖子随即补建，按钮无限堆积。
-      const existingControls = findTopLevelArticleElement(article, '.BetterX-download-controls');
-      const statusId = getDownloadPostIdentity(article).id;
-      if (!statusId) { existingControls?.remove(); return; }
       if (existingControls) {
         existingControls.dataset.statusId = statusId;
         placeDownloadControls(article, existingControls);
         return;
       }
-      // 没有帖子 ID 的通知/推荐卡片无法稳定命名和隔离任务，不注入下载控件。
-      const hasDomMedia = article.querySelector('[data-testid="tweetPhoto"], [data-testid="videoComponent"], [data-testid="videoPlayer"], img[src*="pbs.twimg.com/media/"], video[poster]');
-      const hasReg = statusId && (mediaRegistry.has(String(statusId)) || cardRegistry.has(String(statusId)));
-      if (!hasDomMedia && !hasReg) return;
       const controls = document.createElement('span');
       controls.className = 'BetterX-download-controls';
-      controls.dataset.statusId = String(statusId || '');
+      controls.dataset.statusId = statusId;
       const btn = document.createElement('button');
       btn.className = 'BetterX-dl-btn';
       btn.type = 'button';
       btn.title = uiText(DOWNLOAD_BUTTON_HINT);
-      btn.textContent = '⬇';
+      btn.setAttribute('aria-label', btn.title);
+      renderDownloadButtonContent(btn);
       bindDownloadButtonGestures(btn, article, controls);
       const cancel = document.createElement('button');
       cancel.className = 'BetterX-dl-cancel';
@@ -1437,6 +1444,7 @@
       }, true);
       controls.append(btn, cancel);
       localizeBetterXTree(controls);
+      downloadControlsByArticle.set(article, controls);
       placeDownloadControls(article, controls);
     });
     scheduleDownloadUiRefresh();

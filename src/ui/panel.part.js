@@ -353,7 +353,7 @@
     downloadPill.setAttribute('aria-label', uiText('查看下载任务'));
     downloadPill.title = uiText('查看下载任务');
     downloadPill.innerHTML = `
-      <span class="BetterX-download-pill-icon" aria-hidden="true">⬇</span>
+      <span class="BetterX-download-pill-icon" aria-hidden="true">${DOWNLOAD_ICON}</span>
       <span class="BetterX-download-pill-label"></span>
       <span class="BetterX-download-pill-count" hidden></span>
     `;

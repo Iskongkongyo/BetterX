@@ -152,6 +152,7 @@
         background: var(--xv-panel-bg); color: var(--xv-text); box-shadow: 0 4px 16px rgba(0,0,0,.28);
         font-size: 12px; font-weight: 700; white-space: nowrap; cursor: pointer; backdrop-filter: blur(10px);
       }
+      .BetterX-download-icon { display: block; width: 1em; height: 1em; flex: none; pointer-events: none; }
       .BetterX-download-pill-icon { font-size: 17px; line-height: 1; }
       .BetterX-download-pill-label { line-height: 1; }
       .BetterX-download-pill-count { display: none; }
@@ -274,9 +275,9 @@
         color: rgb(29,155,240);
         background: conic-gradient(rgba(29,155,240,.24) var(--xv-download-progress, 0deg), transparent 0);
       }
-      .BetterX-dl-btn.is-downloaded { color: rgb(29,155,240); text-shadow: 0 0 8px rgba(29,155,240,.28); }
+      .BetterX-dl-btn.is-downloaded { color: rgb(29,155,240); }
       .BetterX-dl-btn.is-downloaded:hover { color: rgb(29,155,240); background: rgba(29,155,240,.14); }
-      .BetterX-dl-btn.is-downloaded svg { width: 22px; height: 22px; fill: currentColor; }
+      .BetterX-dl-btn .BetterX-download-icon { width: 19px; height: 19px; }
       .BetterX-dl-cancel { min-width: 24px; width: 24px; padding: 0; color: rgb(244,33,46); font-size: 17px; }
       .BetterX-dl-cancel:hover { background: rgba(244,33,46,.12); }
       .BetterX-download-controls.in-group { align-self: center; }
