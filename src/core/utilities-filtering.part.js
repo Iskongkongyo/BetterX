@@ -454,13 +454,30 @@
   }
 
   // ── 帖子内容提取 ──────────────────────────────────────────────────
+  function isOwnPostMetadata(article, element) {
+    if (element.closest('article') !== article) return false;
+    const embedded = element.closest('[data-testid="tweetText"], [data-testid="quoteTweet"], [data-testid="quoteTweetContainer"], [data-testid="twitterArticleReadView"], blockquote');
+    return !embedded || !article.contains(embedded);
+  }
+
+  function findPostPermalink(article) {
+    let plainHref, firstHref;
+    for (const anchor of article.querySelectorAll('a[href*="/status/"]')) {
+      const href = anchor.getAttribute('href');
+      if (!extractStatusIdFromUrl(href) || !isOwnPostMetadata(article, anchor)) continue;
+      const time = [...anchor.querySelectorAll('time')].find((el) => isOwnPostMetadata(article, el));
+      if (time) return { href, time };
+      if (!plainHref && /\/status\/\d+(?:[?#]|$)/.test(href)) plainHref = href;
+      firstHref ??= href;
+    }
+    // 有些视图只有普通帖子链接或媒体链接，没有时间标签。
+    const href = plainHref || firstHref;
+    return href ? { href, time: null } : null;
+  }
+
   function getStatusLink(article) {
-    const anchors = [...article.querySelectorAll('a[href*="/status/"]')];
-    if (!anchors.length) return null;
-    const best = anchors.find((a) => /\/status\/\d+($|\?)/.test(a.getAttribute('href') || '')) || anchors[0];
-    const href = best.getAttribute('href');
-    if (!href) return null;
-    return normalizeUrl(new URL(href, location.origin).toString());
+    const link = findPostPermalink(article);
+    return link ? normalizeUrl(link.href) : null;
   }
 
   function sanitizeDisplayName(raw, username) {

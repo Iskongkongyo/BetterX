@@ -448,6 +448,34 @@
     await window.__runNotificationSyncTests(api, check);
     await window.__runNotificationReconcileTests(api, check);
     await window.__runNotificationAccountTests(api, check);
+    await check('capture and navigation use the owning post when its permalink follows embedded content', async () => {
+      const outer = articleFor('730001', 'Outer post');
+      const inner = articleFor('730002', 'Embedded post');
+      const permalink = outer.querySelector('a[href*="/status/"]');
+      outer.append(inner, permalink);
+      document.querySelector('main [data-testid="primaryColumn"]').append(outer);
+      try {
+        api.captureArticle(outer);
+        api.captureArticle(inner);
+        await api.state.dbWriteQueue;
+        const saved = await api.dbGetAllPosts();
+        for (const [id, article] of [['730001', outer], ['730002', inner]]) {
+          assert(saved.some(post => post.id === id && post.url.endsWith('/author/status/' + id)), 'Missing capture for ' + id);
+          assert(api.findStatusArticle(id) === article, 'Navigation resolved the wrong article for ' + id);
+        }
+        outer.querySelector('[data-testid="tweetText"]').innerHTML = '<a href="/linked/status/730003"><time>quoted</time></a>';
+        const mediaLink = document.createElement('a');
+        mediaLink.href = '/author/status/730001/photo/1';
+        outer.prepend(mediaLink);
+        assert(api.getStatusLink(outer) === permalink.href, 'The timestamp link should take priority');
+        permalink.replaceChildren();
+        assert(api.getStatusLink(outer) === permalink.href, 'A plain permalink should precede a media link');
+        permalink.remove();
+        assert(api.getStatusLink(outer) === mediaLink.href, 'A media-only permalink should still work');
+        mediaLink.remove();
+        assert(api.getStatusLink(outer) === null, 'The outer post borrowed an ID from embedded content');
+      } finally { outer.remove(); }
+    });
   } catch (error) {
     results.push({ name: 'browser setup', passed: false, error: String(error.stack || error) });
   }

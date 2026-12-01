@@ -1326,23 +1326,10 @@
   }
 
   function getDownloadPostIdentity(article) {
-    const embeddedSelector = '[data-testid="tweetText"], [data-testid="quoteTweet"], [data-testid="quoteTweetContainer"], [data-testid="twitterArticleReadView"], blockquote';
-    const isOwnMetadata = (element) => {
-      if (element.closest('article') !== article) return false;
-      const embedded = element.closest(embeddedSelector);
-      return !embedded || !article.contains(embedded);
-    };
-    const href = (anchor) => anchor.getAttribute('href') || '';
-    const links = [...article.querySelectorAll('a[href*="/status/"]')].filter((anchor) => (
-      isOwnMetadata(anchor) && extractStatusIdFromUrl(href(anchor))
-    ));
-    // 先取本帖的时间链接，再兼容没有时间标签的帖子和媒体链接。
-    const timeWithinLink = (anchor) => [...anchor.querySelectorAll('time')].find(isOwnMetadata);
-    const link = links.find(timeWithinLink)
-      || links.find((anchor) => /\/status\/\d+(?:[?#]|$)/.test(href(anchor))) || links[0];
+    const link = findPostPermalink(article);
     if (!link) return { id: '', date: '' };
-    const time = timeWithinLink(link) || [...article.querySelectorAll('time[datetime]')].find(isOwnMetadata);
-    return { id: extractStatusIdFromUrl(href(link)), date: time?.getAttribute('datetime') || '' };
+    const time = link.time || [...article.querySelectorAll('time[datetime]')].find((el) => isOwnPostMetadata(article, el));
+    return { id: extractStatusIdFromUrl(link.href), date: time?.getAttribute('datetime') || '' };
   }
 
   function findGuestDownloadActionPlacement(article) {

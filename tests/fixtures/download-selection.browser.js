@@ -196,6 +196,7 @@
 
     await check('nested post articles keep their own download controls instead of piling them into the outer action bar',async()=>{
       configure(api);
+      api.setSettingsPartial({downloadFileNameTemplate:'{帖子ID}_{序号}'});
       const io=transport(api);
       // X 长文会把嵌入的帖子渲染成外层帖子里的 article；外层扫描不能认领内层帖子的控件。
       const outer=document.createElement('article');
@@ -221,6 +222,7 @@
         assert(job.postDate==='2026-11-25T00:00:00Z','An embedded timestamp leaked into the outer download');
         assert(io.requests.length===1 && io.requests[0].includes('outerPostMetadata'),
           'The outer download did not use its own registered media');
+        assert(io.saved[0]?.name==='420001_1.jpg','The filename must use the outer post ID');
         outer.querySelector('a[href="/longform/status/420001"]').remove();
         api.injectDownloadButtons(outer);
         assert(own(outer).length===0 && own(inner).length===1,'The outer article must not fall back to the embedded ID');
