@@ -454,13 +454,42 @@
   }
 
   // ── 帖子内容提取 ──────────────────────────────────────────────────
+  function getPostElements(article, selector, root = article) {
+    return [...root.querySelectorAll(selector)].filter((element) => element.closest('article') === article);
+  }
+
+  function getPostElementText(element) {
+    if (!element) return '';
+    if (!element.querySelector('article')) return element.innerText || '';
+    const copy = element.cloneNode(true);
+    copy.querySelectorAll('article').forEach((nested) => nested.remove());
+    return copy.textContent || '';
+  }
+
+  function isOwnPostMetadata(article, element) {
+    if (element.closest('article') !== article) return false;
+    const embedded = element.closest('[data-testid="tweetText"], [data-testid="quoteTweet"], [data-testid="quoteTweetContainer"], [data-testid="twitterArticleReadView"], blockquote');
+    return !embedded || !article.contains(embedded);
+  }
+
+  function findPostPermalink(article) {
+    let plainHref, firstHref;
+    for (const anchor of article.querySelectorAll('a[href*="/status/"]')) {
+      const href = anchor.getAttribute('href');
+      if (!extractStatusIdFromUrl(href) || !isOwnPostMetadata(article, anchor)) continue;
+      const time = [...anchor.querySelectorAll('time')].find((el) => isOwnPostMetadata(article, el));
+      if (time) return { href, time };
+      if (!plainHref && /\/status\/\d+(?:[?#]|$)/.test(href)) plainHref = href;
+      firstHref ??= href;
+    }
+    // 有些视图只有普通帖子链接或媒体链接，没有时间标签。
+    const href = plainHref || firstHref;
+    return href ? { href, time: null } : null;
+  }
+
   function getStatusLink(article) {
-    const anchors = [...article.querySelectorAll('a[href*="/status/"]')];
-    if (!anchors.length) return null;
-    const best = anchors.find((a) => /\/status\/\d+($|\?)/.test(a.getAttribute('href') || '')) || anchors[0];
-    const href = best.getAttribute('href');
-    if (!href) return null;
-    return normalizeUrl(new URL(href, location.origin).toString());
+    const link = findPostPermalink(article);
+    return link ? normalizeUrl(link.href) : null;
   }
 
   function sanitizeDisplayName(raw, username) {
@@ -517,20 +546,20 @@
     };
   }
 
-  function extractAuthor(article) {
-    const text = (article.innerText || '').trim();
-    const lines = text.split('\n').map((s) => s.trim()).filter(Boolean);
-    let username = '';
-    const statusLink = article.querySelector('a[href*="/status/"]');
-    if (statusLink) {
-      const parts = (statusLink.getAttribute('href') || '').split('/').filter(Boolean);
-      if (parts.length >= 1 && parts[0] !== 'i') username = `@${parts[0]}`;
-    }
-    const userNameNode =
-      article.querySelector('[data-testid="User-Name"]') ||
-      article.querySelector('div[dir="ltr"] span');
-
+  function extractAuthor(article, statusUrl) {
+    const userNameNode = [...article.querySelectorAll('[data-testid="User-Name"]')]
+      .find((node) => isOwnPostMetadata(article, node))
+      || [...article.querySelectorAll('div[dir="ltr"] span')].find((node) => isOwnPostMetadata(article, node));
     const nameLink = userNameNode?.querySelector('a[role="link"], a[href^="/"]');
+    const profileHandle = (nameLink?.getAttribute('href') || '').match(/^\/([a-z0-9_]{1,15})\/?(?:[?#]|$)/i)?.[1];
+    let handle = profileHandle && !RESERVED_TOP_PATHS.has(profileHandle.toLowerCase()) ? profileHandle : '';
+    if (!handle) {
+      const permalink = statusUrl ?? getStatusLink(article);
+      const match = (permalink || '').match(/^(?:https?:\/\/[^/]+)?\/([a-z0-9_]{1,15})\/status\/\d/i);
+      if (match && match[1].toLowerCase() !== 'i') handle = match[1];
+    }
+    const username = handle ? `@${handle}` : '';
+
     let rawDisplayName = '';
     if (nameLink) {
       const dirLtr = nameLink.querySelector('div[dir="ltr"]') || nameLink.querySelector('span');
@@ -543,13 +572,15 @@
         .filter(Boolean);
       rawDisplayName = leafTexts.find((value) => (
         value !== username && value !== username.replace(/^@/, '') && value !== '·' && value !== '•'
-      )) || (userNameNode.innerText || '').split('\n')[0].trim() || lines[0] || '';
+      )) || getPostElementText(userNameNode).split('\n')[0].trim();
     }
     if (!rawDisplayName) {
-      rawDisplayName = lines[0] || '';
+      rawDisplayName = getPostElementText(article).trim().split('\n')[0].trim();
     }
 
-    const timeNode = userNameNode?.querySelector('time') || article.querySelector('time');
+    const timeNode = [...(userNameNode?.querySelectorAll('time') || [])]
+      .find((node) => isOwnPostMetadata(article, node))
+      || [...article.querySelectorAll('time')].find((node) => isOwnPostMetadata(article, node));
     const rawTimeLabel = (timeNode?.innerText || timeNode?.textContent || '').trim();
 
     return cleanAuthorInfo(rawDisplayName, username, rawTimeLabel);
@@ -557,11 +588,11 @@
 
   // 精确提取正文，避免把作者名 / 时间 / 互动数一起塞进来
   function extractText(article) {
-    const nodes = [...article.querySelectorAll('[data-testid="tweetText"]')];
-    let merged = nodes.map((el) => (el.innerText || '').trim()).filter(Boolean).join('\n');
+    const nodes = getPostElements(article, '[data-testid="tweetText"]');
+    let merged = nodes.map((node) => getPostElementText(node).trim()).filter(Boolean).join('\n');
     if (!merged) {
-      const langNode = article.querySelector('div[lang]');
-      merged = (langNode?.innerText || '').trim();
+      const [langNode] = getPostElements(article, 'div[lang]');
+      merged = getPostElementText(langNode).trim();
     }
     return (merged || '').slice(0, MAX_CAPTURED_POST_TEXT_LENGTH);
   }
@@ -591,11 +622,11 @@
     if (!img) return false;
     const src = img.getAttribute('src') || '';
     if (/(?:ext_tw_video_thumb|amplify_tw_video_thumb|amplify_video_thumb|tweet_video_thumb)/i.test(src)) return true;
-    if (img.closest && img.closest(VIDEO_CONTAINER_SELECTORS)) return true;
+    if (img.closest(VIDEO_CONTAINER_SELECTORS)?.closest('article') === article) return true;
 
     let container = img.parentElement;
     for (let depth = 0; container && depth < 6 && container !== article && container.tagName !== 'ARTICLE'; depth++, container = container.parentElement) {
-      if (container.querySelector && container.querySelector(`video, ${VIDEO_CONTAINER_SELECTORS}`)) return true;
+      if (getPostElements(article, `video, ${VIDEO_CONTAINER_SELECTORS}`, container).length) return true;
     }
     return false;
   }
@@ -614,12 +645,12 @@
         reg.photos.forEach((u) => { if (thumbs.length < 4) thumbs.push(u); });
         if (!hasImage && hasVideo) {
           if (registry === mediaRegistry) {
-            for (const video of article.querySelectorAll('video')) {
+            for (const video of getPostElements(article, 'video')) {
               const poster = video.getAttribute('poster') || '';
               if (poster && thumbs.length < 4) thumbs.push(poster);
             }
           }
-          for (const img of article.querySelectorAll('img[src]')) {
+          for (const img of getPostElements(article, 'img[src]')) {
             const src = img.getAttribute('src') || '';
             if (MEDIA_ASSET_RE.test(src) && thumbs.length < 4) thumbs.push(src);
           }
@@ -629,8 +660,8 @@
     }
 
     // 2. DOM 深度扫描判定
-    const videos = [...article.querySelectorAll('video')];
-    let hasVideo = videos.length > 0 || !!article.querySelector(VIDEO_CONTAINER_SELECTORS);
+    const videos = getPostElements(article, 'video');
+    let hasVideo = videos.length > 0 || getPostElements(article, VIDEO_CONTAINER_SELECTORS).length > 0;
     let photoCount = 0;
 
     for (const video of videos) {
@@ -638,7 +669,7 @@
       if (poster && thumbs.length < 4) thumbs.push(poster);
     }
 
-    for (const img of article.querySelectorAll('img[src]')) {
+    for (const img of getPostElements(article, 'img[src]')) {
       const src = img.getAttribute('src') || '';
       if (/profile_images|emoji|hashflags/i.test(src)) continue;
       const isMediaAsset = MEDIA_ASSET_RE.test(src) || /\/media\//.test(src);
@@ -657,7 +688,8 @@
   }
 
   function extractAvatar(article) {
-    const img = article.querySelector('img[src*="profile_images"]');
+    const img = [...article.querySelectorAll('img[src*="profile_images"]')]
+      .find((node) => isOwnPostMetadata(article, node));
     return img ? (img.getAttribute('src') || '') : '';
   }
 

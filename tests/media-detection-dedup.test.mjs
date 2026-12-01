@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import vm from 'node:vm';
+import { loadUserscript } from './helpers/userscript-harness.mjs';
 
 const source = await readFile(new URL('../src/core/utilities-filtering.part.js', import.meta.url), 'utf8');
 assert.equal((source.match(/const MEDIA_ASSET_RE\s*=/g) || []).length, 1);
@@ -11,32 +11,24 @@ assert.equal(
   '媒体资源模式只能初始化一次'
 );
 
-const start = source.indexOf('  const VIDEO_CONTAINER_SELECTORS');
-const end = source.indexOf('  function extractAvatar');
-assert.ok(start >= 0 && end > start, '找不到媒体识别逻辑');
-const api = vm.runInNewContext(`(() => {
-  const mediaRegistry = new Map();
-  const cardRegistry = new Map();
-  const getRegistryEntry = (registry, key) => registry.get(key);
-  const uniqueStrings = (values) => [...new Set(values)];
-${source.slice(start, end)}
-  return { mediaRegistry, cardRegistry, detectMedia };
-})()`, { filename: 'utilities-filtering.part.js' });
+const { __test: api } = loadUserscript('mediaRegistry, cardRegistry, detectMedia', `
+  getRegistryEntry = (registry, key) => registry.get(key);
+`);
 
-const element = (attributes) => ({
+const element = (article, attributes) => ({
   getAttribute: (name) => attributes[name] || '',
-  closest: () => null,
+  closest: (selector) => selector === 'article' ? article : null,
   parentElement: null,
 });
 const createArticle = () => {
   const queries = [];
-  const videos = [element({ poster: 'https://pbs.twimg.com/video-poster.jpg' })];
-  const images = [element({ src: 'https://pbs.twimg.com/ext_tw_video_thumb/123/pu/img/a.jpg' })];
-  return {
+  const article = {
     queries,
     querySelectorAll(selector) { queries.push(selector); return selector === 'video' ? videos : images; },
-    querySelector() { return null; },
   };
+  const videos = [element(article, { poster: 'https://pbs.twimg.com/video-poster.jpg' })];
+  const images = [element(article, { src: 'https://pbs.twimg.com/ext_tw_video_thumb/123/pu/img/a.jpg' })];
+  return article;
 };
 
 api.mediaRegistry.set('1', { photos: [], videos: ['video.mp4'], gifs: [] });

@@ -35,12 +35,14 @@
       pendingRoots.clear();
       pendingDismissRoots.clear();
     };
-    const collectArticlesFromRoot = (root, articles) => {
+    const collectArticlesFromRoot = (root, articles, includeNested = true) => {
       if (!root || !root.isConnected || root.closest('#BetterX-root')) return;
-      if (root.matches('article')) { articles.add(root); return; }
       const parentArticle = root.closest('article');
-      if (parentArticle) { articles.add(parentArticle); return; }
-      root.querySelectorAll('article').forEach((article) => articles.add(article));
+      if (parentArticle) {
+        articles.add(parentArticle);
+        if (!includeNested) return;
+      }
+      if (root.childElementCount) root.querySelectorAll('article').forEach((article) => articles.add(article));
     };
     const flushPendingRoots = () => {
       if (dismissWidgetsActive()) {
@@ -61,7 +63,7 @@
       for (const article of articles) {
         captureArticle(article);
         if (state.settings.hideReposts) updateRepostHiding(article);
-        if (state.settings.mediaDownload) injectDownloadButtons(article);
+        if (state.settings.mediaDownload) injectDownloadButtons(article, false);
         if (state.settings.restoreMediaGrid) applyMediaGridLayout(article);
         if (state.settings.bypassAgeRestriction) revealAgeRestricted(article);
         // 向下滚动时 X 通过虚拟列表异步插入帖子；这里是首屏 scanArticles 之外的增量入口。
@@ -171,7 +173,7 @@
         }
         if (adultSpamFilteringEnabled() && mutation.addedNodes.length && mutation.target instanceof HTMLElement) {
           // 正文可能以 Text 节点分步补入；同时检查 mutation.target，确保内容补全后仍能在本帧重判。
-          collectArticlesFromRoot(mutation.target, immediateAdultArticles);
+          collectArticlesFromRoot(mutation.target, immediateAdultArticles, false);
         }
         if (mutation.removedNodes && mutation.removedNodes.length) {
           hadRemoval = true;

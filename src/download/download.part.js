@@ -206,27 +206,26 @@
     }
     // 某些移动端/Violentmonkey 环境会把真实 video.twimg.com 地址直接留在 video.src，
     // 无需等待 GraphQL；blob: 地址仍交给后面的按需单帖查询处理。
-    article.querySelectorAll('video').forEach((video) => {
+    getPostElements(article, 'video').forEach((video) => {
       const directUrl = safeHttpsUrl(video.currentSrc || video.src || video.getAttribute('src') || '', ['video.twimg.com']);
       if (!directUrl) return;
       if (/video\.twimg\.com\/tweet_video\//i.test(directUrl)) addGif(directUrl);
       else if (/video\.twimg\.com\/(?:ext_tw_video|amplify_tw_video|amplify_video)\//i.test(directUrl)) addVideo(directUrl);
     });
     // DOM 兜底：图片（仅正文媒体，排除头像/表情/卡片图标）
-    article.querySelectorAll('[data-testid="tweetPhoto"] img, img[src*="pbs.twimg.com/media/"]').forEach((img) => {
+    getPostElements(article, '[data-testid="tweetPhoto"] img, img[src*="pbs.twimg.com/media/"]').forEach((img) => {
       const src = img.currentSrc || img.src || '';
       if (AGE_PLACEHOLDER_RE.test(src)) return; // X 年龄限制通用占位图，不是真实媒体，跳过
       if (/pbs\.twimg\.com\/media\//.test(src)) addPhoto(src);
     });
     // DOM 兜底：GIF（由 tweet_video_thumb 海报推导 mp4）
-    article.querySelectorAll('video[poster]').forEach((v) => {
+    getPostElements(article, 'video[poster]').forEach((v) => {
       const poster = v.getAttribute('poster') || '';
       const g = poster.match(/tweet_video_thumb\/([A-Za-z0-9_-]+)\.(?:jpg|png|webp)/);
       if (g) addGif('https://video.twimg.com/tweet_video/' + g[1] + '.mp4');
     });
-    // 嵌套引用帖的视频只有 blob: 播放地址，但其海报仍带稳定的媒体 ID。
-    // 用网络响应中建立的海报映射找回真实 MP4，不依赖外层 / 内层帖子 ID 是否一致。
-    article.querySelectorAll(
+    // 同一 article 内的引用卡片也可能只有 blob: 播放地址，通过稳定的海报 ID 恢复 MP4。
+    getPostElements(article,
       'video[poster], img[src*="/amplify_tw_video_thumb/"], img[src*="/amplify_video_thumb/"], '
       + 'img[src*="/ext_tw_video_thumb/"], img[src*="/tweet_video_thumb/"]'
     ).forEach((element) => {
@@ -752,12 +751,12 @@
   }
 
   function articleMayContainVideo(article) {
-    if (!article || !article.querySelector) return false;
-    return !!article.querySelector(
+    if (!article?.querySelectorAll) return false;
+    return Boolean(findTopLevelArticleElement(article,
       'video, [data-testid="videoComponent"], [data-testid="videoPlayer"], [data-testid="playButton"], '
       + 'img[src*="ext_tw_video_thumb"], img[src*="amplify_tw_video_thumb"], '
       + 'img[src*="amplify_video_thumb"], img[src*="tweet_video_thumb"]'
-    );
+    ));
   }
 
   function needsOnDemandVideoLookup(article, statusId) {
@@ -825,14 +824,16 @@
     downloadUiRaf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(run) : setTimeout(run, 16);
   }
 
-  function renderDownloadButtonContent(button, label, downloadedBefore) {
-    const renderKey = downloadedBefore ? 'downloaded' : `text:${label}`;
+  const DOWNLOAD_ICON = '<svg class="BetterX-download-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5v11m-4-4 4 4 4-4M4.5 15.5v3a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-3"/></svg>';
+
+  function renderDownloadButtonContent(button, label = '') {
+    const renderKey = label ? `text:${label}` : 'icon';
     if (button.dataset.renderKey === renderKey) return;
     // 按下与松开之间替换 SVG 会让浏览器丢掉这次 click；进度刷新只更新变化的内容。
-    if (downloadedBefore) {
-      button.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 3h2v9.17l3.59-3.59L18 10l-6 6-6-6 1.41-1.42L11 12.17V3zM4 14v4a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-4h-2v4a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1v-4z"/></svg>';
-    } else {
+    if (label) {
       button.textContent = label;
+    } else {
+      button.innerHTML = DOWNLOAD_ICON;
     }
     button.dataset.renderKey = renderKey;
   }
@@ -902,8 +903,7 @@
       button.classList.toggle('is-downloaded', downloadedBefore);
       button.style.setProperty('--xv-download-progress', `${progress.percent * 3.6}deg`);
       renderDownloadButtonContent(button,
-        lookingUp ? uiText('获取中') : selecting ? uiText('选择中') : job && !downloadedBefore ? uiText(describeDownloadJob(job, true)) : '⬇',
-        downloadedBefore);
+        lookingUp ? uiText('获取中') : selecting ? uiText('选择中') : job && !downloadedBefore ? uiText(describeDownloadJob(job, true)) : '');
       button.title = lookingUp ? uiText('正在获取视频地址…') : selecting ? uiText('正在选择下载内容') : job && !downloadedBefore
         ? uiText(describeDownloadJob(job, false))
         : downloadedBefore ? `${uiText('已下载过媒体；点击可再次下载')} · ${uiText(DOWNLOAD_BUTTON_HINT)}`
@@ -1325,23 +1325,10 @@
   }
 
   function getDownloadPostIdentity(article) {
-    const embeddedSelector = '[data-testid="tweetText"], [data-testid="quoteTweet"], [data-testid="quoteTweetContainer"], [data-testid="twitterArticleReadView"], blockquote';
-    const isOwnMetadata = (element) => {
-      if (element.closest('article') !== article) return false;
-      const embedded = element.closest(embeddedSelector);
-      return !embedded || !article.contains(embedded);
-    };
-    const href = (anchor) => anchor.getAttribute('href') || '';
-    const links = [...article.querySelectorAll('a[href*="/status/"]')].filter((anchor) => (
-      isOwnMetadata(anchor) && extractStatusIdFromUrl(href(anchor))
-    ));
-    // 先取本帖的时间链接，再兼容没有时间标签的帖子和媒体链接。
-    const timeWithinLink = (anchor) => [...anchor.querySelectorAll('time')].find(isOwnMetadata);
-    const link = links.find(timeWithinLink)
-      || links.find((anchor) => /\/status\/\d+(?:[?#]|$)/.test(href(anchor))) || links[0];
+    const link = findPostPermalink(article);
     if (!link) return { id: '', date: '' };
-    const time = timeWithinLink(link) || [...article.querySelectorAll('time[datetime]')].find(isOwnMetadata);
-    return { id: extractStatusIdFromUrl(href(link)), date: time?.getAttribute('datetime') || '' };
+    const time = link.time || [...article.querySelectorAll('time[datetime]')].find((el) => isOwnPostMetadata(article, el));
+    return { id: extractStatusIdFromUrl(link.href), date: time?.getAttribute('datetime') || '' };
   }
 
   function findGuestDownloadActionPlacement(article) {
@@ -1393,38 +1380,46 @@
     if (controls.parentElement !== article) article.appendChild(controls);
   }
 
-  function injectDownloadButtons(scope) {
+  const downloadControlsByArticle = new WeakMap();
+
+  function injectDownloadButtons(scope, includeNested = true) {
     if (!state.settings.mediaDownload) return;
     const root = (scope && scope.querySelectorAll) ? scope : document;
-    const articles = (root.matches && root.matches('article')) ? [root] : root.querySelectorAll('article');
+    const descendants = includeNested ? root.querySelectorAll('article') : [];
+    const articles = root.matches?.('article') ? [root, ...descendants] : descendants;
     articles.forEach((article) => {
       if (article.closest('#BetterX-root')) return;
-      if (isDownloadExcludedArticle(article)) {
-        article.querySelectorAll('.BetterX-download-controls').forEach((control) => control.remove());
+      const statusId = isDownloadExcludedArticle(article) ? '' : getDownloadPostIdentity(article).id;
+      const hasMedia = statusId && (mediaRegistry.has(statusId) || cardRegistry.has(statusId) ||
+        findTopLevelArticleElement(article, '[data-testid="tweetPhoto"], [data-testid="videoComponent"], [data-testid="videoPlayer"], img[src*="pbs.twimg.com/media/"], video[poster]'));
+      // 外壳和任一按钮都可能被单独替换。只有控件及其两个按钮仍是原节点时才复用。
+      const bound = downloadControlsByArticle.get(article);
+      const intact = bound && bound.controls.childElementCount === 2
+        && bound.button.parentElement === bound.controls && bound.cancel.parentElement === bound.controls;
+      let existingControls;
+      for (const control of article.querySelectorAll('.BetterX-download-controls')) {
+        if (control.closest('article') !== article) continue;
+        if (hasMedia && intact && control === bound.controls) existingControls = control;
+        else control.remove();
+      }
+      if (!hasMedia) {
+        downloadControlsByArticle.delete(article);
         return;
       }
-      // 只认领本帖自己的控件：X 长文等页面会在帖子里嵌套 article，
-      // 用 querySelector 会把内嵌帖子的控件搬到外层操作栏，内嵌帖子随即补建，按钮无限堆积。
-      const existingControls = findTopLevelArticleElement(article, '.BetterX-download-controls');
-      const statusId = getDownloadPostIdentity(article).id;
-      if (!statusId) { existingControls?.remove(); return; }
       if (existingControls) {
         existingControls.dataset.statusId = statusId;
         placeDownloadControls(article, existingControls);
         return;
       }
-      // 没有帖子 ID 的通知/推荐卡片无法稳定命名和隔离任务，不注入下载控件。
-      const hasDomMedia = article.querySelector('[data-testid="tweetPhoto"], [data-testid="videoComponent"], [data-testid="videoPlayer"], img[src*="pbs.twimg.com/media/"], video[poster]');
-      const hasReg = statusId && (mediaRegistry.has(String(statusId)) || cardRegistry.has(String(statusId)));
-      if (!hasDomMedia && !hasReg) return;
       const controls = document.createElement('span');
       controls.className = 'BetterX-download-controls';
-      controls.dataset.statusId = String(statusId || '');
+      controls.dataset.statusId = statusId;
       const btn = document.createElement('button');
       btn.className = 'BetterX-dl-btn';
       btn.type = 'button';
       btn.title = uiText(DOWNLOAD_BUTTON_HINT);
-      btn.textContent = '⬇';
+      btn.setAttribute('aria-label', btn.title);
+      renderDownloadButtonContent(btn);
       bindDownloadButtonGestures(btn, article, controls);
       const cancel = document.createElement('button');
       cancel.className = 'BetterX-dl-cancel';
@@ -1437,6 +1432,7 @@
       }, true);
       controls.append(btn, cancel);
       localizeBetterXTree(controls);
+      downloadControlsByArticle.set(article, { controls, button: btn, cancel });
       placeDownloadControls(article, controls);
     });
     scheduleDownloadUiRefresh();

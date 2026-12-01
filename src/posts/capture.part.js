@@ -53,7 +53,7 @@
     if ((state.settings.skipSources || []).includes(sourceInfo.type)) return;
 
     const isFirstVisibleCapture = !state.visibleMap.has(id);
-    const author = adultSpamResult?.input?.author || extractAuthor(article);
+    const author = adultSpamResult?.input?.author || extractAuthor(article, url);
     const text = adultSpamResult?.input?.fullText ?? extractText(article);
     const media = detectMedia(article, id);
     const avatarUrl = extractAvatar(article);

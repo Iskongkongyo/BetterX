@@ -7,7 +7,7 @@
     for (const entry of videoPosterRegistry.values()) {
       if (entry.thumbnailUrl) previews.set(entry.url, entry.thumbnailUrl);
     }
-    article.querySelectorAll('video[poster]').forEach((video) => {
+    getPostElements(article, 'video[poster]').forEach((video) => {
       const poster = video.getAttribute('poster') || '';
       const directUrl = safeHttpsUrl(video.currentSrc || video.src || '', ['video.twimg.com']);
       if (directUrl) previews.set(directUrl, poster);

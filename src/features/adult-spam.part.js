@@ -188,12 +188,12 @@
     return count;
   }
 
-  function getAdultSpamInput(article) {
-    const author = extractAuthor(article);
-    // 合并原创正文与引用正文；只取第一个 tweetText 会漏掉引用卡片中的敏感内容。
+  function getAdultSpamInput(article, statusUrl) {
+    const author = extractAuthor(article, statusUrl);
+    // 同一 article 内的引用卡片也参与判定，独立的内嵌 article 由观察器分别处理。
     const fullText = (extractText(article) || '').trim();
     const text = fullText.slice(0, 2500);
-    const socialContextEl = article.querySelector('[data-testid="socialContext"]');
+    const [socialContextEl] = getPostElements(article, '[data-testid="socialContext"]');
     const repostContext = (socialContextEl?.innerText || '').trim().slice(0, 300);
     const isRepost = ADULT_SPAM_REPOST_CONTEXT_RE.test(repostContext);
     let reposterUsername = '';
@@ -210,13 +210,13 @@
     }
     const rawUsername = String(author.username || '').replace(/^@/, '');
     const username = rawUsername.toLowerCase();
-    const externalLinkCount = [...article.querySelectorAll('a[href]')].filter((link) => {
+    const externalLinkCount = getPostElements(article, 'a[href]').filter((link) => {
       const href = link.getAttribute('href') || '';
       if (!href || href.startsWith('/') || /^(?:https?:\/\/)?(?:www\.)?(?:x|twitter)\.com\//i.test(href)) return false;
       return /^(?:https?:\/\/|\/\/)/i.test(href);
     }).length;
     const mentionCount = (text.match(/@[a-z0-9_]{1,15}/gi) || []).length;
-    const hasMedia = !!article.querySelector('video, [data-testid="tweetPhoto"], img[src*="pbs.twimg.com/media"]');
+    const hasMedia = getPostElements(article, 'video, [data-testid="tweetPhoto"], img[src*="pbs.twimg.com/media"]').length > 0;
     const isFollowingTimeline = getCurrentSourceInfo().type === 'following';
     if (isFollowingTimeline) {
       if (isRepost && reposterUsername) rememberFollowingRelation(reposterUsername, true);
@@ -398,8 +398,8 @@
 
   function evaluateAndApplyAdultSpam(article, outcome, deferLayoutWhileScrolling) {
     if (!adultSpamFilteringEnabled() || !article || !article.querySelector) return false;
-    const input = getAdultSpamInput(article);
     const statusUrl = getStatusLink(article);
+    const input = getAdultSpamInput(article, statusUrl);
     const statusId = extractStatusIdFromUrl(statusUrl) || '';
     if (outcome && typeof outcome === 'object') Object.assign(outcome, { input, url: statusUrl, id: statusId });
     const fingerprint = `${statusId}\n${input.username}\n${input.rawUsername}\n${input.displayName}\n${input.repostContext}\n${input.isRepost}\n${input.reposterUsername}\n${input.text}\n${input.externalLinkCount}\n${input.mentionCount}\n${input.hasMedia}\n${input.isFollowingTimeline}`;

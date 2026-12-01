@@ -196,14 +196,19 @@
 
     await check('nested post articles keep their own download controls instead of piling them into the outer action bar',async()=>{
       configure(api);
+      api.setSettingsPartial({downloadFileNameTemplate:'{帖子ID}_{序号}'});
       const io=transport(api);
       // X 长文会把嵌入的帖子渲染成外层帖子里的 article；外层扫描不能认领内层帖子的控件。
       const outer=document.createElement('article');
       outer.innerHTML=`<div data-testid="User-Name"><a href="/longform"><span>Longform Author</span></a></div><div data-testid="twitterArticleReadView"><p>long-form body</p><article><div data-testid="User-Name"><a href="/embedded"><span>Embedded</span></a><a href="/embedded/status/420002"><time datetime="2026-11-24T00:00:00Z">embedded</time></a></div><div data-testid="tweetPhoto"></div><div role="group" data-inner-group></div></article></div><a href="/longform/status/420001"><time datetime="2026-11-25T00:00:00Z">outer</time></a><div role="group" data-outer-group></div>`;
       document.querySelector('main').appendChild(outer);
       const inner=outer.querySelector('article');
+      inner.querySelector('[data-testid="tweetPhoto"]').innerHTML='<img src="https://pbs.twimg.com/media/embeddedPostMedia.jpg">';
       const own=article=>[...article.querySelectorAll('.BetterX-download-controls')].filter(control=>control.closest('article')===article);
       try{
+        api.injectDownloadButtons(outer);
+        assert(own(outer).length===0 && own(inner).length===1,'Only the embedded post has media');
+        api.registerMedia('420001',[photo('outerPostMetadata')]);
         for(let pass=0;pass<5;pass++){api.injectDownloadButtons(inner);api.injectDownloadButtons(outer);api.injectDownloadButtons(document);}
         await sleep(400);
         const outerCount=outer.querySelectorAll('[data-outer-group] > .BetterX-download-controls').length;
@@ -213,17 +218,71 @@
         assert(own(outer).length===1 && own(inner).length===1,'Each article must own exactly one control');
         assert(own(outer)[0].dataset.statusId==='420001' && own(inner)[0].dataset.statusId==='420002',
           'The controls must use their own article IDs');
-        api.registerMedia('420001',[photo('outerPostMetadata')]);
         click(own(outer)[0].querySelector('.BetterX-dl-btn'));
         const job=await waitForJob(api,'420001');
         assert(job.postDate==='2026-11-25T00:00:00Z','An embedded timestamp leaked into the outer download');
+        assert(job.username==='longform','The outer download used the embedded author');
         assert(io.requests.length===1 && io.requests[0].includes('outerPostMetadata'),
           'The outer download did not use its own registered media');
+        assert(io.saved[0]?.name==='420001_1.jpg','The filename must use the outer post ID');
+        click(own(inner)[0].querySelector('.BetterX-dl-btn'));
+        const innerJob=await waitForJob(api,'420002');
+        assert(innerJob.username==='embedded' && io.requests.length===2 && io.requests[1].includes('embeddedPostMedia'),
+          'The embedded download must still fetch its own DOM media');
         outer.querySelector('a[href="/longform/status/420001"]').remove();
         api.injectDownloadButtons(outer);
         assert(own(outer).length===0 && own(inner).length===1,'The outer article must not fall back to the embedded ID');
         return {outerCount,innerCount,downloadIdentityVerified:true};
       }finally{clearJobs(api);io.restore();outer.remove();}
+    });
+
+    await check('download controls keep one working SVG button after row and child replacements',async()=>{
+      configure(api);
+      const article=makePost(api,'420003',[photo('clonedRow')]);
+      const row=article.querySelector('[role="group"]');
+      const control=row.querySelector('.BetterX-download-controls');
+      const button=control.querySelector('.BetterX-dl-btn');
+      const icon=button.querySelector('svg');
+      try{
+        assert(icon && button.getAttribute('aria-label'),'The idle download button needs an icon and an accessible name');
+        assert(api.state.downloadPillEl.querySelector('svg')?.isEqualNode(icon),'The download task indicator should use the same icon');
+        row.prepend(control.cloneNode(true));
+        api.injectDownloadButtons(article);
+        api.refreshDownloadUi();
+        assert(row.querySelectorAll('.BetterX-download-controls').length===1 && row.contains(control),'A rescan must keep the bound control and remove its copy');
+        assert(button.querySelector('svg')===icon,'Refreshing the idle control replaced the SVG');
+
+        api.startObserver();
+        const replacement=row.cloneNode(true);
+        const copy=replacement.querySelector('.BetterX-download-controls');
+        row.replaceWith(replacement);
+        for(let attempt=0;copy.isConnected && attempt<100;attempt++) await sleep(20);
+        assert(replacement.querySelectorAll('.BetterX-download-controls').length===1,'The replacement row should contain one control');
+        replacement.querySelector('.BetterX-dl-btn').dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,shiftKey:true}));
+        assert(picker(),'Shift+click on the replacement button should open the media picker');
+        api.closeDownloadMediaPicker();
+
+        const buttonAfterRow=replacement.querySelector('.BetterX-dl-btn');
+        const copiedButton=buttonAfterRow.cloneNode(true);
+        buttonAfterRow.replaceWith(copiedButton);
+        for(let attempt=0;copiedButton.isConnected && attempt<100;attempt++) await sleep(20);
+        const repairedButton=replacement.querySelector('.BetterX-dl-btn');
+        assert(repairedButton && repairedButton!==copiedButton,'The observer should replace an unbound button inside the original controls');
+        repairedButton.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,shiftKey:true}));
+        assert(picker(),'Shift+click should work after only the button was replaced');
+        api.closeDownloadMediaPicker();
+
+        const cancel=replacement.querySelector('.BetterX-dl-cancel');
+        const copiedCancel=cancel.cloneNode(true);
+        cancel.replaceWith(copiedCancel);
+        for(let attempt=0;copiedCancel.isConnected && attempt<100;attempt++) await sleep(20);
+        assert(replacement.querySelector('.BetterX-dl-cancel')!==copiedCancel
+          && replacement.querySelectorAll('.BetterX-download-controls').length===1,
+          'A replaced cancel button should also rebuild a single bound control');
+      }finally{
+        api.state.observer?.disconnect();api.state.observerCleanup?.();api.state.viewObserver?.disconnect();
+        api.closeDownloadMediaPicker();article.remove();
+      }
     });
 
     await check('download controls stay in the action bar when the video player adds its progress group',async()=>{
