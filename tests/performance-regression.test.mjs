@@ -92,7 +92,7 @@ const measured = {};
 }
 
 {
-  const context = loadUserscript('getPostById, getPostIndexById, rebuildPostIndex, upsertPost, dbPutPost, dbPatchPost, deletePost, enforceMaxPosts, markPostsRead', `
+  const context = loadUserscript('getPostById, getPostIndexById, rebuildPostIndex, upsertPost, dbPutPost, dbPatchPost, deletePost, enforceMaxPosts, markPostsRead, scheduleCrossTabReload, flushCrossTabReload', `
     const originalRebuildPostIndex = rebuildPostIndex;
     rebuildPostIndex = () => {globalThis.indexBuilds++; return originalRebuildPostIndex();};
   `, { indexBuilds: 0 });
@@ -125,7 +125,10 @@ const measured = {};
   assert.equal(api.getPostIndexById('10099'), 99);
   await api.dbPutPost({ id: '20000', text: 'another-tab record' });
   await api.dbPatchPost('20000', { note: 'patched' });
-  assert.equal(api.getPostById('20000').note, 'patched', 'An incoming database record must be indexed immediately');
+  assert.equal(api.getPostById('20000'), undefined, 'A patch must not reinsert a post absent from the local archive');
+  api.scheduleCrossTabReload('post-changed', '20000');
+  await api.flushCrossTabReload();
+  assert.equal(api.getPostById('20000').note, 'patched', 'Cross-tab discovery must still index the incoming record');
   api.deletePost('10000');
   await api.state.dbWriteQueue;
   assert.equal(api.getPostById('10000'), undefined);
@@ -136,6 +139,18 @@ const measured = {};
   await api.state.dbWriteQueue;
   for (let index = 0; index < api.state.posts.length; index++) assert.equal(api.getPostIndexById(api.state.posts[index].id), index);
   measured.index = { missingLookups: 100, fullArrayScans: scans, rebuildsForArrayReplacement: 1 };
+}
+
+{
+  const api = loadUserscript('trimPostsToMax').__test;
+  api.state.settings.maxPosts = 5000;
+  let reads = 0;
+  api.state.posts = Array.from({ length: 4000 }, (_, i) => ({
+    id: String(i), get lastCapturedAt() { reads++; return (i * 593) % 4000; },
+  }));
+  assert.equal(api.trimPostsToMax().length, 0);
+  assert.equal(reads, 0);
+  measured.belowCapacity = { records: 4000, limit: 5000, timestampReads: reads };
 }
 
 console.log(JSON.stringify(measured));

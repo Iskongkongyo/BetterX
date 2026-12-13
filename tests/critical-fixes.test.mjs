@@ -118,4 +118,40 @@ class Article {
   assert.equal(records.posts.get('1001').favorite, true);
 }
 
+{
+  const api = loadUserscript('dbPutPost, dbGetPost, importPosts', '', { alert() {} }).__test;
+  const { db } = createMemoryDb();
+  api.state.dbPromise = Promise.resolve(db);
+  const old = { id: '740001', firstCapturedAt: 10, lastCapturedAt: 15, text: 'intro', hasImage: true };
+  const fresh = { ...old, lastCapturedAt: 30, text: 'intro full text', hasImage: false, hasVideo: true };
+  await api.dbPutPost(fresh);
+  api.state.posts = [old]; // Another page has already stored the expanded text.
+  const restore = post => api.importPosts(new Blob([JSON.stringify([post])]));
+  assert.equal(await restore(old), true);
+  const merged = await api.dbGetPost(old.id);
+  assert.equal(merged.text, fresh.text);
+  assert.equal(merged.lastCapturedAt, 30);
+  assert.ok(merged.hasVideo && merged.hasImage);
+  assert.equal(await restore({ ...old, text: 'edited', lastCapturedAt: 40 }), true);
+  assert.equal((await api.dbGetPost(old.id)).text, 'edited');
+  assert.equal(await restore({ ...old, text: 'edited and expanded' }), true);
+  assert.equal((await api.dbGetPost(old.id)).text, 'edited and expanded');
+}
+
+{
+  const video = (id, mp4) => ({
+    rest_id: id, legacy: { extended_entities: { media: [{ type: 'video', video_info: { variants: [
+      { content_type: mp4 ? 'video/mp4' : 'application/x-mpegURL', url: mp4 ? 'https://video.twimg.com/movie.mp4' : 'https://video.twimg.com/list.m3u8' },
+    ] } }] } },
+  });
+  let fetches = 0;
+  const api = loadUserscript('requestTweetDetailMedia, mediaRegistry', '', {
+    GM_xmlhttpRequest(request) { request.onload({ status: 200, response: [video('740002', false), video('740003', true)] }); },
+    async fetch() { fetches++; return { ok: true, json: async () => video('740002', true) }; },
+  }).__test;
+  assert.equal(await api.requestTweetDetailMedia('740002'), true);
+  assert.equal(fetches, 1, 'An HLS-only target and unrelated MP4 must still use the same-origin fallback');
+  assert.deepEqual([...api.mediaRegistry.get('740002').videos], ['https://video.twimg.com/movie.mp4']);
+}
+
 console.log('Critical regressions preserve long posts, reject nested regex bypasses, and round-trip bounded JSON backup volumes.');

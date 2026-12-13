@@ -410,27 +410,7 @@
       const existingIndex = postIndexById.get(imported.id);
       const existing = existingIndex == null ? null : state.posts[existingIndex];
       if (existing) {
-        const combined = {
-          ...existing,
-          ...imported,
-          id: existing.id,
-          favorite: existing.favorite || imported.favorite,
-          pinned: existing.pinned || imported.pinned,
-          clicked: existing.clicked || imported.clicked,
-          flashLost: existing.flashLost || imported.flashLost,
-          note: existing.note || imported.note,
-          sourceHistory: uniqueStrings([...(existing.sourceHistory || []), ...imported.sourceHistory]).slice(-8),
-          mediaThumbs: imported.mediaThumbs.length ? imported.mediaThumbs : (existing.mediaThumbs || []),
-          avatarUrl: existing.avatarUrl || imported.avatarUrl,
-          capturedCount: Math.max(existing.capturedCount || 1, imported.capturedCount),
-          firstCapturedAt: Math.min(existing.firstCapturedAt || now(), imported.firstCapturedAt),
-          lastCapturedAt: Math.max(existing.lastCapturedAt || 0, imported.lastCapturedAt),
-          firstViewedAt: existing.firstViewedAt && imported.firstViewedAt
-            ? Math.min(existing.firstViewedAt, imported.firstViewedAt)
-            : Math.max(existing.firstViewedAt || 0, imported.firstViewedAt || 0),
-          lastViewedAt: Math.max(existing.lastViewedAt || 0, imported.lastViewedAt || 0),
-          lastClickedAt: Math.max(existing.lastClickedAt || 0, imported.lastClickedAt || 0),
-        };
+        const combined = mergeImportedPost(existing, imported);
         state.posts[existingIndex] = combined;
         postsToPersist.set(combined.id, combined);
         merged++;

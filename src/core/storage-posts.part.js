@@ -11,7 +11,7 @@
   }
 
   function queueSettingsPersist(changedKeys) {
-    // 无参数的队列调用表示“恢复整份设置”；旧下载模块直接调用 persistSettings() 时只更新下载记录。
+    // 无参数的队列调用表示恢复整份设置。
     const selection = changedKeys === undefined ? null : changedKeys;
     const snapshot = sanitizeSettings(state.settings);
     const keys = selection === null ? Object.keys(SETTINGS_SCHEMA) : (Array.isArray(selection) ? selection : []);
@@ -178,7 +178,7 @@
       const store = tx.objectStore(POSTS_STORE);
       const request = store.get(id);
       request.onsuccess = () => {
-        const current = request.result || getPostById(id);
+        const current = request.result;
         if (current) {
           storedPost = { ...current, ...(changes || {}), id: current.id };
           if ('sourceLabel' in storedPost || 'sourceHistory' in storedPost || storedPost.capturedPath) {
@@ -194,13 +194,47 @@
     });
     if (storedPost) {
       const index = getPostIndexById(storedPost.id);
-      if (index >= 0) state.posts[index] = storedPost;
-      else {
-        appendPost(storedPost);
+      if (index >= 0) {
+        state.posts[index] = storedPost;
+        debouncedRefreshUI();
       }
-      debouncedRefreshUI();
     }
     publishCrossTabChange('post-changed', { id: String(id || '') });
+  }
+
+  function mergeImportedPost(existing, imported) {
+    const importedNewer = (imported.lastCapturedAt || 0) > (existing.lastCapturedAt || 0);
+    const newer = importedNewer ? imported : existing;
+    const older = importedNewer ? existing : imported;
+    // 展开版可能来自较早的备份。两版正文互不包含时，采用较新的抓取结果。
+    const latestText = newer.text || '';
+    const preview = latestText.replace(/(?:…|\.{3})\s*$/, '').trimEnd();
+    const text = newer.lastCapturedAt === older.lastCapturedAt || !latestText || older.text?.startsWith(preview)
+      ? selectRicherPostText(latestText, older.text) : latestText;
+    return {
+      ...older,
+      ...newer,
+      text,
+      hasImage: !!(existing.hasImage || imported.hasImage),
+      hasVideo: !!(existing.hasVideo || imported.hasVideo),
+      id: existing.id,
+      favorite: existing.favorite || imported.favorite,
+      pinned: existing.pinned || imported.pinned,
+      clicked: existing.clicked || imported.clicked,
+      flashLost: existing.flashLost || imported.flashLost,
+      note: existing.note || imported.note,
+      sourceHistory: uniqueStrings([...(existing.sourceHistory || []), ...(imported.sourceHistory || [])]).slice(-8),
+      mediaThumbs: uniqueStrings([...(newer.mediaThumbs || []), ...(older.mediaThumbs || [])]).slice(0, 4),
+      avatarUrl: newer.avatarUrl || older.avatarUrl,
+      capturedCount: Math.max(existing.capturedCount || 1, imported.capturedCount || 1),
+      firstCapturedAt: Math.min(existing.firstCapturedAt || now(), imported.firstCapturedAt || now()),
+      lastCapturedAt: Math.max(existing.lastCapturedAt || 0, imported.lastCapturedAt || 0),
+      firstViewedAt: existing.firstViewedAt && imported.firstViewedAt
+        ? Math.min(existing.firstViewedAt, imported.firstViewedAt)
+        : Math.max(existing.firstViewedAt || 0, imported.firstViewedAt || 0),
+      lastViewedAt: Math.max(existing.lastViewedAt || 0, imported.lastViewedAt || 0),
+      lastClickedAt: Math.max(existing.lastClickedAt || 0, imported.lastClickedAt || 0),
+    };
   }
 
   async function dbPutPosts(posts, options) {
@@ -216,20 +250,7 @@
           request.onsuccess = () => {
             const current = request.result;
             if (!current) { store.put(post); return; }
-            store.put({
-              ...current,
-              ...post,
-              favorite: !!(current.favorite || post.favorite),
-              pinned: !!(current.pinned || post.pinned),
-              clicked: !!(current.clicked || post.clicked),
-              flashLost: !!(current.flashLost || post.flashLost),
-              note: current.note || post.note || '',
-              firstViewedAt: current.firstViewedAt && post.firstViewedAt
-                ? Math.min(current.firstViewedAt, post.firstViewedAt)
-                : Math.max(current.firstViewedAt || 0, post.firstViewedAt || 0),
-              lastViewedAt: Math.max(current.lastViewedAt || 0, post.lastViewedAt || 0),
-              lastClickedAt: Math.max(current.lastClickedAt || 0, post.lastClickedAt || 0),
-            });
+            store.put(mergeImportedPost(current, post));
           };
           request.onerror = () => reject(request.error);
         }
@@ -305,7 +326,8 @@
         const base = current && typeof current === 'object' && !Array.isArray(current)
           ? sanitizeSettings(migrateSettingsDefaults(current))
           : fallback;
-        merged = sanitizeSettings({ ...base, ...(partial || {}) });
+        const changes = typeof partial === 'function' ? partial(base) : partial;
+        merged = sanitizeSettings({ ...base, ...changes });
         store.put({ key: 'settings', value: merged });
       };
       request.onerror = () => reject(request.error);
@@ -514,6 +536,7 @@
   // 超出上限时修剪，但永不删除收藏 / 置顶的帖子。
   function trimPostsToMax() {
     const max = state.settings.maxPosts || 500;
+    if (state.posts.length <= max) return [];
     const kept = state.posts.filter(protectedPost);
     const others = state.posts
       .filter((p) => !protectedPost(p))

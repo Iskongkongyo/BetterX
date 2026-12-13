@@ -59,7 +59,7 @@
     return `${safeDate.getFullYear()}-${pad(safeDate.getMonth() + 1)}-${pad(safeDate.getDate())}_${pad(safeDate.getHours())}-${pad(safeDate.getMinutes())}-${pad(safeDate.getSeconds())}`;
   }
 
-  function sanitizeDownloadName(value, fallback) {
+  function sanitizeDownloadName(value, fallback, limit = 160) {
     let name = String(value == null ? '' : value);
     try { name = name.normalize('NFKC'); } catch (err) {}
     name = name
@@ -68,7 +68,7 @@
       .replace(/[. ]+$/g, '')
       .trim();
     // Windows 单个文件名通常最多 255 字节；按字符保守截断，仍给扩展名留出空间。
-    return (name || fallback || 'x_download').slice(0, 160);
+    return (name || fallback || 'x_download').slice(0, limit);
   }
 
   function getDownloadSourceName(url, ext) {
@@ -96,6 +96,11 @@
     try { return name.replace(regex, String(replacement || '')); } catch (err) { return name; }
   }
 
+  function formatDownloadItemIndex(job, item) {
+    const index = (item?.index ?? 0) + 1;
+    return String(index).padStart(String(job.items.length).length, '0');
+  }
+
   function buildDownloadNameBase(job, purpose, item) {
     const isZip = purpose === 'zip';
     const mediaType = isZip ? 'zip' : (item && item.mediaType) || 'media';
@@ -107,13 +112,13 @@
       'full-text': String(job.postText || '').replace(/\s+/g, ' ').trim().slice(0, 80) || '无正文',
       'file-type': mediaType,
       'file-name': isZip ? 'media' : getDownloadSourceName(item && item.url, item && item.ext),
-      'index': isZip ? '' : String((item && item.index != null ? item.index : 0) + 1),
+      'index': isZip ? '' : formatDownloadItemIndex(job, item),
     };
     const template = isZip ? job.zipNameTemplate : job.fileNameTemplate;
     const rendered = renderDownloadNameTemplate(template, values);
     return sanitizeDownloadName(
       applyDownloadNameRegex(rendered, job.downloadNameRegex, job.downloadNameReplacement),
-      `${values['user-id']}_${values['status-id']}`
+      `${values['user-id']}_${values['status-id']}`, isZip ? 160 : Infinity
     );
   }
 
@@ -125,9 +130,11 @@
 
   function getDownloadItemFilename(job, item) {
     let baseName = buildDownloadNameBase(job, 'file', item);
-    // 兼容旧默认：多文件时自动补序号；手动写入 {index} 则完全由模板控制。
-    if (job.items.length > 1 && !downloadTemplateIncludesIndex(job.fileNameTemplate)) {
-      baseName = sanitizeDownloadName(`${baseName}_${(item.index || 0) + 1}`, baseName);
+    if (job.items.length > 1 && (baseName.length > 160 || !downloadTemplateIncludesIndex(job.fileNameTemplate))) {
+      const suffix = '_' + formatDownloadItemIndex(job, item);
+      baseName = baseName.slice(0, 160 - suffix.length) + suffix;
+    } else {
+      baseName = baseName.slice(0, 160);
     }
     return appendDownloadExtension(baseName, item.ext);
   }
@@ -171,16 +178,25 @@
   }
 
   function extOfUrl(u, def) {
-    const base = String(u || '').split('?')[0];
+    let base;
+    try {
+      const url = new URL(u);
+      const format = url.searchParams.get('format');
+      if (/^(?:jpe?g|png|webp|gif|avif)$/i.test(format || '')) return format.toLowerCase();
+      base = url.pathname;
+    } catch { base = String(u || '').split('?')[0]; }
     const m = base.match(/\.([a-zA-Z0-9]{2,4})$/);
     return m ? m[1].toLowerCase() : (def || 'bin');
   }
   // X 对年龄限制帖子渲染的通用占位图 ID（非真实媒体，需要排除）
   const AGE_PLACEHOLDER_RE = /\/media\/GxJIrSUagAAK-ZP\b/;
   function upgradePhoto(u) {
-    const base = String(u).split('?')[0];
-    const ext = extOfUrl(base, 'jpg');
-    return base + '?format=' + ext + '&name=orig';
+    try {
+      const url = new URL(u);
+      url.searchParams.set('format', extOfUrl(u, 'jpg'));
+      url.searchParams.set('name', 'orig');
+      return url.href;
+    } catch { return u; }
   }
 
   // 提取图片的唯一 ID（忽略后缀与查询串），用于去重：
@@ -190,14 +206,27 @@
     return m ? m[1] : String(u || '').split('?')[0];
   }
 
+  const DOWNLOAD_VIDEO_SELECTOR = 'video, [data-testid="videoComponent"], [data-testid="videoPlayer"], [data-testid="playButton"], '
+    + 'img[src*="/ext_tw_video_thumb/"], img[src*="/amplify_tw_video_thumb/"], '
+    + 'img[src*="/amplify_video_thumb/"], img[src*="/tweet_video_thumb/"]';
+  const DOWNLOAD_MEDIA_SELECTOR = `[data-testid="tweetPhoto"], img[src*="pbs.twimg.com/media/"], ${DOWNLOAD_VIDEO_SELECTOR}`;
+
   function collectMedia(article, statusId) {
     const out = { photos: [], gifs: [], videos: [] };
     const seenPhoto = new Set();
     const seenGif = new Set();
     const seenVideo = new Set();
     const addPhoto = (u) => { if (!u) return; const k = photoKey(u); if (seenPhoto.has(k)) return; seenPhoto.add(k); out.photos.push(upgradePhoto(u)); };
-    const addGif = (u) => { if (!u || seenGif.has(u)) return; seenGif.add(u); out.gifs.push(u); };
-    const addVideo = (u) => { if (!u || seenVideo.has(u)) return; seenVideo.add(u); out.videos.push(u); };
+    const addVariant = (url, seen, urls) => {
+      if (!url) return;
+      const path = videoAssetKey(url);
+      const key = videoVariantRegistry.get(path) || path;
+      if (seen.has(key)) return;
+      seen.add(key);
+      urls.push(bestVideoVariantRegistry.get(key)?.url || url);
+    };
+    const addGif = (url) => addVariant(url, seenGif, out.gifs);
+    const addVideo = (url) => addVariant(url, seenVideo, out.videos);
     const reg = statusId ? getRegistryEntry(mediaRegistry, String(statusId)) : null;
     if (reg) {
       reg.photos.forEach(addPhoto);
@@ -208,7 +237,13 @@
     // 无需等待 GraphQL；blob: 地址仍交给后面的按需单帖查询处理。
     getPostElements(article, 'video').forEach((video) => {
       const directUrl = safeHttpsUrl(video.currentSrc || video.src || video.getAttribute('src') || '', ['video.twimg.com']);
-      if (!directUrl) return;
+      if (!directUrl || !/\.mp4$/i.test(new URL(directUrl).pathname)) return;
+      const poster = getRegistryEntry(videoPosterRegistry, getVideoPosterKey(video.getAttribute('poster')));
+      if (poster) {
+        if (poster.type === 'gif') addGif(poster.url);
+        else addVideo(poster.url);
+        return;
+      }
       if (/video\.twimg\.com\/tweet_video\//i.test(directUrl)) addGif(directUrl);
       else if (/video\.twimg\.com\/(?:ext_tw_video|amplify_tw_video|amplify_video)\//i.test(directUrl)) addVideo(directUrl);
     });
@@ -236,6 +271,14 @@
       if (matched.type === 'gif') addGif(matched.url);
       else addVideo(matched.url);
     });
+    if (!out.photos.length && !out.gifs.length && !out.videos.length && statusId) {
+      const card = getRegistryEntry(cardRegistry, String(statusId));
+      if (card) {
+        out.photos.push(...card.photos);
+        card.gifs.forEach(addGif);
+        card.videos.forEach(addVideo);
+      }
+    }
     return out;
   }
 
@@ -716,11 +759,21 @@
   function recordDownloadedPost(statusId) {
     const id = String(statusId || '');
     if (!state.settings.trackDownloadedPosts || !/^\d{1,30}$/.test(id)) return;
-    const existing = state.settings.downloadedPostIds || [];
-    const next = [...existing.filter((item) => item !== id), id].slice(-MAX_DOWNLOADED_POST_IDS);
-    if (next.length === existing.length && next.every((item, index) => item === existing[index])) return;
+    const appendId = (ids) => [...ids.filter((item) => item !== id), id].slice(-MAX_DOWNLOADED_POST_IDS);
+    const next = appendId(state.settings.downloadedPostIds || []);
     state.settings.downloadedPostIds = next;
-    queueDbWrite(async () => { await persistSettings(); });
+    queueDbWrite(async () => {
+      const fallback = sanitizeSettings(state.settings);
+      writeSettingsMirror(fallback);
+      const saved = await dbMergeSettings((base) => ({
+        downloadedPostIds: appendId(base.downloadedPostIds || []),
+      }), fallback);
+      if (state.settings.downloadedPostIds === next) {
+        state.settings.downloadedPostIds = saved.downloadedPostIds;
+        scheduleDownloadUiRefresh();
+      }
+      writeSettingsMirror(saved);
+    });
     scheduleDownloadUiRefresh();
   }
 
@@ -738,32 +791,17 @@
     media.photos.forEach((u) => items.push({ url: u, ext: extOfUrl(u, 'jpg'), mediaType: 'image' }));
     media.gifs.forEach(addGif);
     media.videos.forEach((u) => items.push({ url: u, ext: 'mp4', mediaType: 'video' }));
-    if (!items.length) {
-      // 第三方引用卡片（内嵌视频 / 缩略图）：标准媒体为空时回退到卡片注册表
-      const card = statusId ? getRegistryEntry(cardRegistry, String(statusId)) : null;
-      if (card) {
-        card.photos.forEach((u) => items.push({ url: u, ext: extOfUrl(u, 'jpg'), mediaType: 'image' }));
-        card.gifs.forEach(addGif);
-        card.videos.forEach((u) => items.push({ url: u, ext: 'mp4', mediaType: 'video' }));
-      }
-    }
     return items;
   }
 
   function articleMayContainVideo(article) {
-    if (!article?.querySelectorAll) return false;
-    return Boolean(findTopLevelArticleElement(article,
-      'video, [data-testid="videoComponent"], [data-testid="videoPlayer"], [data-testid="playButton"], '
-      + 'img[src*="ext_tw_video_thumb"], img[src*="amplify_tw_video_thumb"], '
-      + 'img[src*="amplify_video_thumb"], img[src*="tweet_video_thumb"]'
-    ));
+    return Boolean(article?.querySelectorAll && findTopLevelArticleElement(article, DOWNLOAD_VIDEO_SELECTOR));
   }
 
   function needsOnDemandVideoLookup(article, statusId) {
     if (!articleMayContainVideo(article)) return false;
     const id = String(statusId || '');
-    const registered = mediaRegistry.get(id) || cardRegistry.get(id);
-    return !registered || !((registered.videos && registered.videos.length) || (registered.gifs && registered.gifs.length));
+    return !hasRegisteredDownloadVideo(id);
   }
 
   function getMissingMediaMessage(article) {
@@ -824,16 +862,14 @@
     downloadUiRaf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(run) : setTimeout(run, 16);
   }
 
-  const DOWNLOAD_ICON = '<svg class="BetterX-download-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5v11m-4-4 4 4 4-4M4.5 15.5v3a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-3"/></svg>';
-
-  function renderDownloadButtonContent(button, label = '') {
-    const renderKey = label ? `text:${label}` : 'icon';
+  function renderDownloadButtonContent(button, label, downloadedBefore) {
+    const renderKey = downloadedBefore ? 'downloaded' : `text:${label}`;
     if (button.dataset.renderKey === renderKey) return;
     // 按下与松开之间替换 SVG 会让浏览器丢掉这次 click；进度刷新只更新变化的内容。
-    if (label) {
-      button.textContent = label;
+    if (downloadedBefore) {
+      button.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 3h2v9.17l3.59-3.59L18 10l-6 6-6-6 1.41-1.42L11 12.17V3zM4 14v4a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-4h-2v4a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1v-4z"/></svg>';
     } else {
-      button.innerHTML = DOWNLOAD_ICON;
+      button.textContent = label;
     }
     button.dataset.renderKey = renderKey;
   }
@@ -903,7 +939,8 @@
       button.classList.toggle('is-downloaded', downloadedBefore);
       button.style.setProperty('--xv-download-progress', `${progress.percent * 3.6}deg`);
       renderDownloadButtonContent(button,
-        lookingUp ? uiText('获取中') : selecting ? uiText('选择中') : job && !downloadedBefore ? uiText(describeDownloadJob(job, true)) : '');
+        lookingUp ? uiText('获取中') : selecting ? uiText('选择中') : job && !downloadedBefore ? uiText(describeDownloadJob(job, true)) : '⬇',
+        downloadedBefore);
       button.title = lookingUp ? uiText('正在获取视频地址…') : selecting ? uiText('正在选择下载内容') : job && !downloadedBefore
         ? uiText(describeDownloadJob(job, false))
         : downloadedBefore ? `${uiText('已下载过媒体；点击可再次下载')} · ${uiText(DOWNLOAD_BUTTON_HINT)}`
@@ -1281,10 +1318,10 @@
         scheduleDownloadUiRefresh();
         showToast('正在获取视频地址…');
         try {
-          const found = await requestTweetDetailMedia(statusId);
+          await requestTweetDetailMedia(statusId);
           // X 可能在查询期间复用文章节点；不能把新帖的 DOM 媒体放进旧帖任务。
           if (getDownloadPostIdentity(article).id !== id) return;
-          if (found) items = collectDownloadItems(article, statusId);
+          items = collectDownloadItems(article, statusId);
         } catch (error) {
           debugLog('download media lookup failed:', error);
         } finally {
@@ -1381,6 +1418,40 @@
   }
 
   const downloadControlsByArticle = new WeakMap();
+  const downloadArticlesAwaitingMedia = new Map();
+  let awaitingMediaIdByArticle = new WeakMap();
+
+  function trackDownloadArticleAwaitingMedia(article, statusId = '') {
+    const previousId = awaitingMediaIdByArticle.get(article);
+    if (previousId === statusId) return;
+    const previousArticles = downloadArticlesAwaitingMedia.get(previousId);
+    if (previousArticles) {
+      previousArticles.delete(article);
+      if (!previousArticles.size) downloadArticlesAwaitingMedia.delete(previousId);
+    }
+    if (!statusId) {
+      awaitingMediaIdByArticle.delete(article);
+      return;
+    }
+    let articles = downloadArticlesAwaitingMedia.get(statusId);
+    if (!articles) downloadArticlesAwaitingMedia.set(statusId, articles = new Set());
+    articles.add(article);
+    awaitingMediaIdByArticle.set(article, statusId);
+  }
+
+  function forgetDetachedDownloadArticles(root) {
+    if (!downloadArticlesAwaitingMedia.size || root.isConnected || !(root instanceof HTMLElement)) return;
+    trackDownloadArticleAwaitingMedia(root);
+    root.querySelectorAll('article').forEach((article) => trackDownloadArticleAwaitingMedia(article));
+  }
+
+  function refreshDownloadArticlesForMedia(statusId) {
+    if (!state.settings.mediaDownload) return;
+    for (const article of downloadArticlesAwaitingMedia.get(statusId) || []) {
+      if (article.isConnected) injectDownloadButtons(article, false);
+      else trackDownloadArticleAwaitingMedia(article);
+    }
+  }
 
   function injectDownloadButtons(scope, includeNested = true) {
     if (!state.settings.mediaDownload) return;
@@ -1391,7 +1462,8 @@
       if (article.closest('#BetterX-root')) return;
       const statusId = isDownloadExcludedArticle(article) ? '' : getDownloadPostIdentity(article).id;
       const hasMedia = statusId && (mediaRegistry.has(statusId) || cardRegistry.has(statusId) ||
-        findTopLevelArticleElement(article, '[data-testid="tweetPhoto"], [data-testid="videoComponent"], [data-testid="videoPlayer"], img[src*="pbs.twimg.com/media/"], video[poster]'));
+        findTopLevelArticleElement(article, DOWNLOAD_MEDIA_SELECTOR));
+      trackDownloadArticleAwaitingMedia(article, hasMedia ? '' : statusId);
       // 外壳和任一按钮都可能被单独替换。只有控件及其两个按钮仍是原节点时才复用。
       const bound = downloadControlsByArticle.get(article);
       const intact = bound && bound.controls.childElementCount === 2
@@ -1419,7 +1491,7 @@
       btn.type = 'button';
       btn.title = uiText(DOWNLOAD_BUTTON_HINT);
       btn.setAttribute('aria-label', btn.title);
-      renderDownloadButtonContent(btn);
+      renderDownloadButtonContent(btn, '⬇');
       bindDownloadButtonGestures(btn, article, controls);
       const cancel = document.createElement('button');
       cancel.className = 'BetterX-dl-cancel';
@@ -1440,6 +1512,8 @@
 
   function removeDownloadButtons() {
     closeDownloadMediaPicker();
+    downloadArticlesAwaitingMedia.clear();
+    awaitingMediaIdByArticle = new WeakMap();
     document.querySelectorAll('.BetterX-download-controls, .BetterX-dl-btn').forEach((el) => el.remove());
   }
 

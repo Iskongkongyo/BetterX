@@ -47,6 +47,16 @@
   const configure = api => api.setSettingsPartial({mediaDownload:true,downloadZip:true,trackDownloadedPosts:false,
     gifDownloadFormat:'mp4',gifDownloadFormatEnabled:true,downloadFileNameTemplate:'{文件类型}_{序号}',
     downloadZipNameTemplate:'{用户ID}_{帖子ID}',downloadNameRegex:'',downloadNameReplacement:'',hideAdultSpam:false});
+  const zipEntryNames = async blob => {
+    const bytes=new Uint8Array(await blob.arrayBuffer());
+    const view=new DataView(bytes.buffer),names=[];
+    for(let offset=0;view.getUint32(offset,true)===0x04034b50;){
+      const size=view.getUint32(offset+18,true),nameLength=view.getUint16(offset+26,true),extraLength=view.getUint16(offset+28,true);
+      names.push(new TextDecoder().decode(bytes.subarray(offset+30,offset+30+nameLength)));
+      offset+=30+nameLength+extraLength+size;
+    }
+    return names;
+  };
 
   window.__runDownloadSelectionTests = async(api,check) => {
     await check('mixed media picker sends only checked GIF/video items through the ZIP pipeline',async()=>{
@@ -84,17 +94,50 @@
         assert(io.requests.length===2 && io.requests.every(url=>url.includes('pickGif')||url.includes('pickVideo')),'Unchecked images were fetched');
         assert(job.items[0].mediaType==='gif' && job.items[0].ext==='mp4','GIF-as-MP4 setting was lost');
         assert(io.saved.length===1 && io.saved[0].name==='picker_410001.zip','Selected items did not use the ZIP naming settings');
-        const bytes=new Uint8Array(await io.saved[0].blob.arrayBuffer());
-        const view=new DataView(bytes.buffer),names=[];
-        for(let offset=0;view.getUint32(offset,true)===0x04034b50;){
-          const size=view.getUint32(offset+18,true),nameLength=view.getUint16(offset+26,true),extraLength=view.getUint16(offset+28,true);
-          names.push(new TextDecoder().decode(bytes.subarray(offset+30,offset+30+nameLength)));
-          offset+=30+nameLength+extraLength+size;
-        }
+        const names=await zipEntryNames(io.saved[0].blob);
         assert(names.join('|')==='gif_1.mp4|video_2.mp4','The ZIP includes the wrong files or lost custom naming');
         assert(api.state.settings.downloadedPostIds.includes('410001'),'Successful selection was not recorded');
+        api.refreshDownloadUi();
+        assert(button.matches('.is-downloaded') && button.querySelector('svg path')?.getAttribute('d').startsWith('M11 3h2v9.17'),
+          'A recorded download should use its original filled icon');
         assert(api.state.downloadPillEl.hidden,'Selection ignored the quiet download setting');
         return {choices:4,selected:2,mediaRequests:2,zipEntries:names,downloadHistoryVerified:true,inversionVerified:true};
+      }finally{api.closeDownloadMediaPicker();clearJobs(api);io.restore();article.remove();}
+    });
+
+    await check('media filenames sort in download order for twenty files and a ten-file selection',async()=>{
+      configure(api);
+      api.setSettingsPartial({downloadZip:false,downloadFileNameTemplate:'{序号}'});
+      const io=transport(api),id='410020';
+      const media=Array.from({length:20},(_,i)=>photo(`ordinalPhoto${i+1}`));
+      const article=makePost(api,id,media);
+      const expectedNames=count=>Array.from({length:count},(_,i)=>`${String(i+1).padStart(2,'0')}.jpg`).join('|');
+      try{
+        const button=article.querySelector('.BetterX-dl-btn');
+        click(button);
+        const allJob=await waitForJob(api,id);
+        assert(allJob.status==='done' && allJob.items.length===20,'The full download did not include all twenty files');
+        assert(io.saved.map(file=>file.name).sort().join('|')===expectedNames(20),'Individual filenames must sort from 01.jpg to 20.jpg');
+
+        io.requests.length=0;
+        io.saved.length=0;
+        api.setSettingsPartial({downloadZip:true,downloadFileNameTemplate:'{index}'});
+        button.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,shiftKey:true}));
+        const modal=picker();
+        const inputs=[...(modal?.querySelectorAll('input')||[])];
+        assert(inputs.length===20,'The picker did not show all twenty files');
+        inputs.slice(0,10).forEach(input=>input.click());
+        modal.querySelector('[data-media-confirm]').click();
+        await sleep(0);
+        const selectedJob=await waitForJob(api,id);
+        assert(selectedJob!==allJob && selectedJob.status==='done' && selectedJob.items.length===10,'Only the ten selected files should download');
+        const fetchedPaths=io.requests.map(url=>new URL(url).pathname).sort();
+        const selectedPaths=media.slice(10).map(item=>new URL(item.media_url_https).pathname).sort();
+        assert(fetchedPaths.join('|')===selectedPaths.join('|'),'The ZIP fetched the wrong media');
+        assert(io.saved.length===1 && io.saved[0].name==='picker_410020.zip','The ZIP filename should still use its own template');
+        const names=await zipEntryNames(io.saved[0].blob);
+        assert(names.sort().join('|')===expectedNames(10),'ZIP entries must be numbered from 01.jpg to 10.jpg');
+        return {individualFiles:20,selectedZipEntries:names.length};
       }finally{api.closeDownloadMediaPicker();clearJobs(api);io.restore();article.remove();}
     });
 
@@ -236,21 +279,23 @@
       }finally{clearJobs(api);io.restore();outer.remove();}
     });
 
-    await check('download controls keep one working SVG button after row and child replacements',async()=>{
+    await check('download controls keep one working button after row and child replacements',async()=>{
       configure(api);
       const article=makePost(api,'420003',[photo('clonedRow')]);
       const row=article.querySelector('[role="group"]');
       const control=row.querySelector('.BetterX-download-controls');
       const button=control.querySelector('.BetterX-dl-btn');
-      const icon=button.querySelector('svg');
+      const icon=button.firstChild;
       try{
-        assert(icon && button.getAttribute('aria-label'),'The idle download button needs an icon and an accessible name');
-        assert(api.state.downloadPillEl.querySelector('svg')?.isEqualNode(icon),'The download task indicator should use the same icon');
+        assert(icon?.nodeType===Node.TEXT_NODE && icon.textContent==='⬇' && button.getAttribute('aria-label'),
+          'The idle download button needs the original arrow and an accessible name');
+        assert(api.state.downloadPillEl.querySelector('.BetterX-download-pill-icon')?.textContent==='⬇',
+          'The download task indicator should use the original arrow');
         row.prepend(control.cloneNode(true));
         api.injectDownloadButtons(article);
         api.refreshDownloadUi();
         assert(row.querySelectorAll('.BetterX-download-controls').length===1 && row.contains(control),'A rescan must keep the bound control and remove its copy');
-        assert(button.querySelector('svg')===icon,'Refreshing the idle control replaced the SVG');
+        assert(button.firstChild===icon,'Refreshing the idle control replaced the arrow');
 
         api.startObserver();
         const replacement=row.cloneNode(true);
@@ -324,6 +369,113 @@
           'The embedded post must not lend its action markers to the outer article');
         return {loggedIn,loggedOut,rolelessGuest:true,nestedActionOwnership:true};
       }finally{article.remove();guest.remove();rolelessGuest.remove();nestedHost.remove();}
+    });
+
+    await check('ZIP preserves PNG format, unique long filenames and the best video variant', async () => {
+      configure(api);
+      api.setSettingsPartial({ downloadFileNameTemplate: 'a'.repeat(160) });
+      const id = '741005';
+      const png = 'https://pbs.twimg.com/media/ArchivePNG?format=png&name=small';
+      const base = 'https://video.twimg.com/ext_tw_video/777/pu/vid/';
+      const low = base + '320x180/a.mp4', high = base + '1280x720/b.mp4';
+      const article = makePost(api, id, []);
+      article.insertAdjacentHTML('beforeend', `<img src="${png}"><img src="${png.replace('ArchivePNG','SecondPNG')}"><video preload="none" src="${low}"></video>`);
+      api.registerMedia(id, [{ type: 'video', video_info: { variants: [
+        { content_type: 'video/mp4', bitrate: 900, url: high }, { content_type: 'video/mp4', bitrate: 100, url: low },
+      ] } }]);
+      const io = transport(api);
+      try {
+        await api.handleDownloadClick(article, {}, id);
+        const job = await waitForJob(api, id);
+        assert(job.status === 'done' && job.items.length === 3, 'Video variants were not merged');
+        assert(io.requests.includes(high) && !io.requests.includes(low), 'Incorrect video quality');
+        assert(io.requests.includes(png.replace('small','orig')), 'PNG format changed');
+        const names = await zipEntryNames(io.saved[0].blob);
+        assert(new Set(names).size === 3 && names.some(n => n.endsWith('_1.png'))
+          && names.some(n => n.endsWith('_2.png')), 'Archive filenames lost their indices or original format');
+      } finally { clearJobs(api); io.restore(); article.remove(); }
+    });
+    await check('inline video and lazy player placeholders get a download button before media lookup',async()=>{
+      configure(api);api.setSettingsPartial({downloadZip:false});
+      const inline=makePost(api,'420101',[]);
+      const delayed=makePost(api,'420102',[]);
+      const thumbnail=makePost(api,'420103',[]);
+      const hls=makePost(api,'420104',[]);
+      const direct=video('inlineDirect').video_info.variants[0].url;
+      inline.insertAdjacentHTML('beforeend',`<video playsinline controls preload="none" src="${direct}"></video>`);
+      delayed.insertAdjacentHTML('beforeend','<button data-testid="playButton">Play</button>');
+      thumbnail.insertAdjacentHTML('beforeend',`<img src="${video('lazyThumb').media_url_https}">`);
+      hls.insertAdjacentHTML('beforeend','<video playsinline preload="none" src="https://video.twimg.com/ext_tw_video/420104/pu/pl/playlist.m3u8"></video>');
+      const lookups=[];
+      const io=transport(api,async id=>{
+        lookups.push(id);
+        if(id!=='420104')return false;
+        api.registerMedia(id,[video('hlsFallback')]);
+        return true;
+      });
+      try{
+        for(const article of [inline,delayed,thumbnail,hls]){
+          api.injectDownloadButtons(article);
+          assert(article.querySelector('[role="group"] .BetterX-dl-btn'),'A video hint did not place a button in the post actions');
+        }
+        assert(!lookups.length,'Rendering controls must not request video details');
+        click(inline.querySelector('.BetterX-dl-btn'));
+        assert((await waitForJob(api,'420101')).status==='done' && io.requests[0]===direct,'Inline MP4 could not download');
+        click(hls.querySelector('.BetterX-dl-btn'));
+        assert((await waitForJob(api,'420104')).status==='done','HLS post did not use its MP4 lookup');
+        assert(io.requests.length===2 && io.requests[1].includes('hlsFallback.mp4'),'A playlist must not be saved as an MP4');
+        return {inlineMp4:true,lazyPlayer:true,thumbnail:true,hlsUsesMp4:true};
+      }finally{clearJobs(api);io.restore();[inline,delayed,thumbnail,hls].forEach(article=>article.remove());}
+    });
+
+    await check('media arriving after the first scan refreshes only the relevant posts',async()=>{
+      configure(api);
+      const previousSettings=api.state.settings;
+      api.state.settings={...previousSettings,hideAds:false,authorLinksEnabled:false,
+        skipSources:['home','for_you','following','profile','thread','search','bookmarks','likes','notifications','list','page']};
+      const thumbnail=makePost(api,'420111',[]);
+      const registry=makePost(api,'420112',[]);
+      const samePost=makePost(api,'420112',[]);
+      const recycled=makePost(api,'420113',[]);
+      const unrelated=makePost(api,'420114',[]);
+      const removed=makePost(api,'420115',[]);
+      const placeholder=makePost(api,'420116',[]);
+      thumbnail.append(document.createElement('img'));
+      placeholder.append(document.createElement('button'));
+      const button=article=>article.querySelector('.BetterX-dl-btn');
+      const until=async(element, message)=>{
+        for(let attempt=0;!button(element) && attempt<50;attempt++)await sleep(20);
+        assert(button(element),message);
+      };
+      const articles=[thumbnail,registry,samePost,recycled,unrelated,removed,placeholder];
+      try{
+        assert(articles.every(article=>!button(article)),'A text-only post should not start with a download button');
+        api.startObserver();
+        thumbnail.querySelector('img').src=video('lateSrc').media_url_https;
+        placeholder.lastElementChild.dataset.testid='playButton';
+        await until(thumbnail,'Changing an existing image src did not expose the video download');
+        await until(placeholder,'Adding the play marker to an existing element did not expose the video download');
+        assert(!api.state.posts.some(post=>post.id==='420112'),'The registry case must work outside the post archive');
+        api.registerMedia('420112',[video('lateRegistry')]);
+        assert(button(registry) && button(samePost),'Both connected instances awaiting the same ID need a button');
+
+        recycled.querySelector('a[href*="/status/"]').href='/picker/status/420117';
+        api.registerMedia('420113',[video('oldIdentity')]);
+        assert(!button(recycled),'A response for the old ID added a control to a recycled post');
+        api.registerMedia('420117',[video('newIdentity')]);
+        assert(button(recycled)?.closest('.BetterX-download-controls').dataset.statusId==='420117','The recycled post did not use the new ID');
+
+        removed.remove();
+        await sleep(0);
+        api.registerMedia('420115',[video('detached')]);
+        assert(!button(removed) && !button(unrelated),'Unrelated and detached posts should stay untouched');
+        return {attributeRefresh:true,registryCopies:2,recycledIdVerified:true};
+      }finally{
+        articles.forEach(article=>article.remove());
+        await sleep(0);
+        api.state.observer?.disconnect();api.state.observerCleanup?.();api.state.viewObserver?.disconnect();
+        api.state.settings=previousSettings;
+      }
     });
 
     window.__prepareNativeDownloadTest = mobile => {

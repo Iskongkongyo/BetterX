@@ -104,6 +104,25 @@
         const mutationElement = mutation.target instanceof HTMLElement
           ? mutation.target
           : mutation.target && mutation.target.parentElement;
+        if (mutation.type === 'attributes' && mutation.attributeName !== 'href') {
+          if (AI_SUBSCRIPTION_PROMO_STATE_ATTRIBUTES.includes(mutation.attributeName)) {
+            if (mutationElement) sweepAiSubscriptionPromos(mutationElement);
+            continue;
+          }
+          if (mutationElement?.matches(DOWNLOAD_MEDIA_SELECTOR)) {
+            const article = mutationElement.closest('article');
+            if (article) pendingRoots.add(mutationElement);
+          }
+          continue;
+        }
+        if (state.settings.hideAds && mutationElement?.closest(AI_SUBSCRIPTION_PROMO_SELECTOR)) {
+          sweepAiSubscriptionPromos(mutationElement);
+        }
+        if (mutation.type === 'attributes'
+            && mutationElement?.matches('a[href*="/status/"]')) {
+          const article = mutationElement.closest('article');
+          if (article && isOwnPostMetadata(article, mutationElement)) pendingRoots.add(mutationElement);
+        }
         if (state.settings.restoreMediaGrid && mutation.type === 'childList'
             && mutationElement?.matches('[data-testid="ScrollSnap-List"]')) pendingRoots.add(mutationElement);
         if (state.settings.hideReposts && mutation.removedNodes?.length
@@ -177,7 +196,10 @@
         }
         if (mutation.removedNodes && mutation.removedNodes.length) {
           hadRemoval = true;
-          for (const node of mutation.removedNodes) unobserveArticleViews(node);
+          for (const node of mutation.removedNodes) {
+            unobserveArticleViews(node);
+            forgetDetachedDownloadArticles(node);
+          }
         }
       }
       if (immediateAdultArticles.size) {
@@ -202,7 +224,7 @@
     });
     // X 是 SPA，主时间线容器会被整体替换；保留 body 作为稳定根节点，但把重活批量延后并按 article 去重。
     state.observer.observe(document.body, { childList: true, subtree: true, characterData: true,
-      attributes: true, attributeFilter: ['href'] });
+      attributes: true, attributeFilter: ['href', 'src', 'poster', 'data-testid', ...AI_SUBSCRIPTION_PROMO_STATE_ATTRIBUTES] });
   }
 
   function stopCleanupTimer() {

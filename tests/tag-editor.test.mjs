@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 
-const source = await readFile(new URL('../src/ui/tag-editors.part.js', import.meta.url), 'utf8');
+const source = (await readFile(new URL('../src/ui/tag-editors.part.js', import.meta.url), 'utf8')).replace(/\r\n/g, '\n');
 const helperMatch = source.match(/  function commitPlainTagInput\([\s\S]*?\n  }\n\n  function commitAdultSpamKeywordInput/);
 assert.ok(helperMatch, '找不到通用标签提交函数');
 const helperSource = helperMatch[0].replace(/\n\n  function commitAdultSpamKeywordInput$/, '');

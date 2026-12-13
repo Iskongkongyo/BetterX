@@ -244,7 +244,7 @@
             <label class="BetterX-field inline"><input type="checkbox" id="BetterX-hide-reposts" /> 关闭已转帖</label>
             <div class="BetterX-adv-label">隐藏时间线里显示“XXX已转帖”的帖子内容；关闭此开关后会恢复显示。</div>
             <label class="BetterX-field inline"><input type="checkbox" id="BetterX-hideads" /> 关闭广告（含“订阅 Premium”）</label>
-            <div class="BetterX-adv-label">隐藏时间线广告、广告卡片和“订阅 Premium”提示（含 Grok Bot 推广）。广告帖子不会保存到 BetterX，关闭后会重新显示。</div>
+            <div class="BetterX-adv-label">隐藏时间线广告、广告卡片和“订阅 Premium”提示（含 Grok Bot 推广），并自动关闭 X AI 订阅推广弹窗。广告帖子不会保存到 BetterX。</div>
             <label class="BetterX-field inline"><input type="checkbox" id="BetterX-hide-whatsnew" /> 关闭新鲜事</label>
             <div class="BetterX-adv-label">隐藏侧栏的“有什么新鲜事”卡片；关闭此开关后会恢复显示。</div>
             <label class="BetterX-field inline"><input type="checkbox" id="BetterX-hide-who-to-follow" /> 关闭推荐关注</label>
@@ -353,7 +353,7 @@
     downloadPill.setAttribute('aria-label', uiText('查看下载任务'));
     downloadPill.title = uiText('查看下载任务');
     downloadPill.innerHTML = `
-      <span class="BetterX-download-pill-icon" aria-hidden="true">${DOWNLOAD_ICON}</span>
+      <span class="BetterX-download-pill-icon" aria-hidden="true">⬇</span>
       <span class="BetterX-download-pill-label"></span>
       <span class="BetterX-download-pill-count" hidden></span>
     `;

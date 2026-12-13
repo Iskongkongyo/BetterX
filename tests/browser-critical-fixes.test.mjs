@@ -13,7 +13,7 @@ for (const candidate of candidates) { try { await access(candidate); executable 
 assert.ok(executable, 'Set BETTERX_BROWSER_PATH to a Chromium/Chrome/Edge executable to run browser regressions');
 const script = instrumentUserscript(`
   createUI, installStyles, togglePanel, refreshUI, dispatchPanelAction, rebuildPostIndex,
-  openDb, dbPutPost, dbGetAllPosts, dbDeleteMany, dbGetSetting, dbPutSetting, scheduleCrossTabReload, flushCrossTabReload,
+  dbGetPost, dbDeletePost, markPostViewed, deletePost, recordDownloadedPost, openDb, dbPutPost, dbGetAllPosts, dbDeleteMany, dbGetSetting, dbPutSetting, scheduleCrossTabReload, flushCrossTabReload,
   captureArticle, findStatusArticle, getStatusLink, getAdultSpamInput, backupAll, importPosts, closeBetterXDialog,
   startObserver, scanArticles, installNavigationListener, isSafeRegexSource, keywordRuleMatches,
   refreshAuthorLinks, resetAuthorLinksView,
@@ -225,7 +225,7 @@ try {
   }catch(error){results.push({name:'native mobile touch opens the roleless More sheet and saves a PNG',passed:false,error:String(error.stack||error)});}
   finally{await send('Runtime.evaluate',{expression:'window.__nativeMobileScreenshot?.cleanup()'});}
   console.log(JSON.stringify(results, null, 2));
-  assert.equal(results.length, 49);
+  assert.equal(results.length, 56);
   assert.ok(results.every(result => result.passed), 'One or more browser regressions failed');
   const errors = await send('Runtime.evaluate', { expression: 'window.__browserErrors', returnByValue: true });
   assert.deepEqual(errors.result.value, [], 'Browser emitted unexpected errors');

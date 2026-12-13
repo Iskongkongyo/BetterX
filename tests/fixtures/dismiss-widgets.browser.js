@@ -203,6 +203,85 @@
       }
     });
 
+    await check('Hide ads closes the X AI subscription promo using its native close button', async () => {
+      const previous = { ...api.state.settings };
+      const host = document.createElement('div');
+      document.body.appendChild(host);
+      const termsUrl = 'https://x.ai/legal/bundled-subscription-terms?us=unified#cancel';
+      const makePromo = (href = termsUrl) => {
+        const dialog = document.createElement('div');
+        dialog.setAttribute('role', 'dialog');
+        dialog.innerHTML = '<div class="x-commerce-step-content"><div data-slot="xds-modal-header">'
+          + '<button type="button" aria-label="关闭"><svg data-icon="icon-close-md"></svg></button>'
+          + '<svg data-icon="icon-logo-grok"></svg><h2>终极 AI 订阅</h2></div>'
+          + '<div data-slot="xds-modal-body"><ul class="x-commerce-plan-picker">'
+          + '<li><button type="button" data-sku-id="fixture-plan">Get Plus</button></li></ul>'
+          + '<a href="' + href + '">Subscription terms</a></div></div>';
+        return dialog;
+      };
+      let dismissals = 0;
+      let planClicks = 0;
+      const watch = (dialog) => {
+        dialog.querySelector('button').addEventListener('click', () => { dismissals++; dialog.remove(); });
+        dialog.querySelector('[data-sku-id]').addEventListener('click', () => { planClicks++; });
+        return dialog;
+      };
+      const waitForDismissal = async (dialog) => {
+        for (let attempt = 0; dialog.isConnected && attempt < 30; attempt++) await sleep(30);
+        assert(!dialog.isConnected, 'X AI subscription popup was not dismissed');
+      };
+
+      try {
+        api.applySettingsSnapshot({ ...previous, hideAds: false });
+        api.startObserver();
+        const initial = watch(makePromo());
+        const ordinary = watch(makePromo('https://x.com/i/premium_sign_up'));
+        host.append(initial, ordinary);
+        await sleep(40);
+        assert(visible(initial) && dismissals === 0, 'An existing popup was closed with Hide ads off');
+
+        api.applySettingsSnapshot({ ...previous, hideAds: true });
+        assert(!initial.isConnected && dismissals === 1, 'Switching Hide ads on did not click the native close button');
+
+        const late = watch(makePromo('about:blank'));
+        host.appendChild(late);
+        await sleep(40);
+        assert(visible(late) && dismissals === 1, 'An incomplete popup was closed before its terms link arrived');
+        late.querySelector('a').href = termsUrl;
+        await waitForDismissal(late);
+
+        const initiallyHidden = watch(makePromo());
+        initiallyHidden.hidden = true;
+        host.appendChild(initiallyHidden);
+        await sleep(40);
+        assert(initiallyHidden.isConnected && dismissals === 2, 'A hidden popup was closed before it opened');
+        initiallyHidden.hidden = false;
+        await waitForDismissal(initiallyHidden);
+
+        const hydrating = makePromo();
+        host.appendChild(hydrating);
+        await sleep(60);
+        assert(hydrating.isConnected, 'The fixture should stay open until the native handler is bound');
+        watch(hydrating);
+        await waitForDismissal(hydrating);
+
+        api.applySettingsSnapshot({ ...previous, hideAds: false });
+        const afterToggle = watch(makePromo());
+        host.appendChild(afterToggle);
+        await sleep(40);
+        assert(visible(afterToggle) && visible(ordinary) && dismissals === 4 && planClicks === 0,
+          'The filter closed an unrelated or disabled popup, or clicked a subscription plan');
+        return { initialClosed: true, lateTermsClosed: true, revealClosed: true, hydrationRetry: true };
+      } finally {
+        api.state.observer?.disconnect();
+        api.state.observerCleanup?.();
+        api.state.viewObserver?.disconnect();
+        host.remove();
+        api.applySettingsSnapshot(previous);
+        await api.state.dbWriteQueue;
+      }
+    });
+
     await check('Hide reposts uses the native social context and restores the timeline on toggle off', async () => {
       const previous = { ...api.state.settings };
       const previousUrl = location.href;

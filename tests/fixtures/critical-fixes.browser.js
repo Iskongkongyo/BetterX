@@ -487,6 +487,69 @@
         assert(api.getStatusLink(outer) === null, 'The outer post borrowed an ID from embedded content');
       } finally { outer.remove(); }
     });
+    await check('late permalink and image attributes update the archive with downloads off', async () => {
+      const settings = api.state.settings;
+      api.state.settings = { ...settings, mediaDownload: false, hideAds: false, authorLinksEnabled: false, skipSources: [] };
+      const article = articleFor('741001', 'Delayed archive');
+      const link = article.querySelector('time').parentElement;
+      link.removeAttribute('href');
+      const image = document.createElement('img');
+      article.append(image);
+      document.querySelector('main').append(article);
+      try {
+        api.startObserver();
+        api.captureArticle(article);
+        link.href = '/author/status/741001';
+        const until = async predicate => {
+          for (let i = 0; i < 80 && !predicate(); i++) await sleep(20);
+          assert(predicate(), 'Delayed mutation was not captured');
+        };
+        const post = () => api.state.posts.find(item => item.id === '741001');
+        await until(post);
+        image.src = 'https://pbs.twimg.com/media/LateArchive?format=png&name=small';
+        await until(() => post()?.hasImage);
+        await api.state.dbWriteQueue;
+        assert((await api.dbGetPost('741001')).hasImage, 'Late image was not persisted');
+      } finally {
+        api.state.observer.disconnect(); api.state.observerCleanup(); api.state.viewObserver?.disconnect();
+        article.remove(); api.state.settings = settings;
+      }
+    });
+
+    await check('two pages preserve deletions and merge simultaneous download history', async () => {
+      const frame = document.createElement('iframe');
+      const loaded = new Promise(resolve => frame.addEventListener('load', resolve, { once: true }));
+      frame.src = '/account-frame.html?viewer=42';
+      document.body.append(frame);
+      const tracking = api.state.settings.trackDownloadedPosts;
+      try {
+        await loaded;
+        const other = frame.contentWindow.__test;
+        const post = { id: '741002', text: 'delete race' };
+        await api.dbPutPost(post);
+        other.state.posts = [await other.dbGetPost(post.id)];
+        await api.dbDeletePost(post.id);
+        other.markPostViewed(post.id);
+        await other.state.dbWriteQueue;
+        assert(!await api.dbGetPost(post.id), 'A stale view recreated the deleted record');
+
+        await api.dbPutPost(post);
+        api.state.posts.push(post);
+        api.rebuildPostIndex();
+        api.markPostViewed(post.id);
+        api.deletePost(post.id);
+        await api.state.dbWriteQueue;
+        assert(!api.state.posts.some(item => item.id === post.id) && !await api.dbGetPost(post.id),
+          'An outstanding local patch restored a deleted record');
+
+        api.state.settings.trackDownloadedPosts = other.state.settings.trackDownloadedPosts = true;
+        api.recordDownloadedPost('741003'); other.recordDownloadedPost('741004');
+        await Promise.all([api.state.dbWriteQueue, other.state.dbWriteQueue]);
+        const ids = (await api.dbGetSetting('settings')).downloadedPostIds;
+        assert(ids.includes('741003') && ids.includes('741004'), 'Concurrent history lost one download');
+      } finally { api.state.settings.trackDownloadedPosts = tracking; frame.remove(); }
+    });
+
     await check('the observer captures newly wrapped posts with downloads disabled', async () => {
       const outer = articleFor('730011', 'Already present');
       const inner = articleFor('730012', 'Inserted inside a new wrapper');

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 
-const scriptPath = new URL('../更好的X（BetterX）v4.4.0.js', import.meta.url);
+const scriptPath = new URL('../更好的X（BetterX）v4.5.0.js', import.meta.url);
 let source = await readFile(scriptPath, 'utf8');
 const startupPattern = /^\s*redirectBareProfileToPreferredView\(\);\r?\n\s*installProfileDefaultViewLinkRewrite\(\);\r?\n\s*registerMenuCommands\(\);\r?\n\s*installNetworkHooks\(\);\r?\n\s*waitForPageReady\(\);/m;
 assert.match(source, startupPattern, '找不到脚本启动标记');
@@ -115,6 +115,7 @@ api.state.posts = [
   { id: '10', clicked: false, favorite: false, pinned: false, flashLost: false, note: '' },
   { id: '11', clicked: false, favorite: false, pinned: false, flashLost: false, note: '' },
 ];
+await api.dbPutPosts(api.state.posts);
 api.markClicked('10');
 api.toggleFavorite('10');
 api.togglePin('10');

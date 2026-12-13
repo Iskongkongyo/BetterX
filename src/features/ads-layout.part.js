@@ -43,6 +43,9 @@
   const PREMIUM_UPSELL_ACTION_LABELS = new Set([
     '订阅', '訂閱', 'Subscribe', 'サブスクライブ', '구독하기',
   ]);
+  const AI_SUBSCRIPTION_PROMO_SELECTOR = '.x-commerce-step-content';
+  const AI_SUBSCRIPTION_PROMO_STATE_ATTRIBUTES = ['hidden', 'inert', 'aria-hidden', 'data-state', 'data-closed'];
+  let aiSubscriptionPromoAttempts = new WeakMap();
   const NFL_SCORES_SELECTOR = '[data-testid="nfl_scores_sidebar"]';
 
   function isAdLabelText(text) {
@@ -193,12 +196,46 @@
     if (scope.querySelectorAll) scope.querySelectorAll(selector).forEach(callback);
   }
 
+  function dismissAiSubscriptionPromo(promo) {
+    if (!promo.isConnected || promo.closest('article, #BetterX-root')) return;
+    const header = promo.querySelector(':scope > [data-slot="xds-modal-header"]');
+    const closeButton = header?.querySelector('button [data-icon="icon-close-md"]')?.closest('button');
+    if (!closeButton || closeButton.disabled || closeButton.getAttribute('aria-disabled') === 'true') return;
+    const attempt = aiSubscriptionPromoAttempts.get(closeButton);
+    if (promo.closest('[hidden], [inert], [aria-hidden="true"], [data-state="closed"], [data-closed]')
+        || !closeButton.getClientRects().length) {
+      aiSubscriptionPromoAttempts.delete(closeButton);
+      return;
+    }
+    if (attempt?.timer || attempt?.count >= 3) return;
+    // 使用套餐、品牌和条款确认是 X AI 捆绑订阅弹窗，避免依赖语言或误关其他对话框。
+    if (!header.querySelector('[data-icon="icon-logo-grok"]')
+        || !promo.querySelector('.x-commerce-plan-picker button[data-sku-id]')
+        || !promo.querySelector('a[href^="https://x.ai/legal/bundled-subscription-terms"]')) return;
+
+    const next = { count: (attempt?.count || 0) + 1, timer: null };
+    aiSubscriptionPromoAttempts.set(closeButton, next);
+    // 通过 X 的按钮拆除遮罩和焦点锁。若页面尚未绑定点击事件，限次重试。
+    next.timer = setTimeout(() => {
+      if (aiSubscriptionPromoAttempts.get(closeButton) !== next) return;
+      next.timer = null;
+      if (!state.settings.hideAds) aiSubscriptionPromoAttempts.delete(closeButton);
+      else dismissAiSubscriptionPromo(promo);
+    }, 400);
+    closeButton.click();
+  }
+
+  function sweepAiSubscriptionPromos(root) {
+    if (state.settings.hideAds) eachMatchingInScope(root, AI_SUBSCRIPTION_PROMO_SELECTOR, dismissAiSubscriptionPromo);
+  }
+
   function sweepStandaloneAds(root) {
     if (!state.settings.hideAds) return;
     const scope = root && root.querySelectorAll ? root : document;
     eachMatchingInScope(scope, STANDALONE_AD_SELECTOR, hideStandaloneAdElement);
     sweepPromotedTrends(scope);
     eachMatchingInScope(scope, PREMIUM_UPSELL_SELECTOR, hidePremiumUpsellElement);
+    sweepAiSubscriptionPromos(scope);
   }
 
   function sweepAds(root) {
@@ -208,6 +245,7 @@
   }
 
   function unhideAds() {
+    aiSubscriptionPromoAttempts = new WeakMap();
     document.querySelectorAll('.BetterX-ad-hidden, .BetterX-ad-collapsed, ' + PROMOTED_TREND_MARKED_SELECTOR)
       .forEach((el) => el.classList.remove(
         'BetterX-ad-hidden', 'BetterX-ad-collapsed', 'BetterX-ad-trend-hidden', 'BetterX-ad-trend-collapsed',

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 
-const scriptPath = new URL('../更好的X（BetterX）v4.4.0.js', import.meta.url);
+const scriptPath = new URL('../更好的X（BetterX）v4.5.0.js', import.meta.url);
 const originalSource = await readFile(scriptPath, 'utf8');
 const panelSource = await readFile(new URL('../src/ui/panel.part.js', import.meta.url), 'utf8');
 const panelTemplateStart = panelSource.indexOf('panel.innerHTML = ') + 'panel.innerHTML = '.length;
@@ -120,6 +120,14 @@ for (const [locale, prefix, userName, indexToken] of [
   };
   assert.equal(api.getDownloadItemFilename(job, { index: 1, ext: 'jpg', mediaType: 'image' }), 'example_2.jpg',
     '本地化的序号变量不能造成重复追加序号');
+  for (const [count, index, expected] of [[9, 0, '1'], [10, 0, '01'], [10, 8, '09'], [10, 9, '10']]) {
+    const batchJob = { ...job, items: Array(count).fill(null) };
+    const item = { index, ext: 'jpg', mediaType: 'image' };
+    assert.equal(api.getDownloadItemFilename(batchJob, item), `example_${expected}.jpg`,
+      `${locale} 的序号位数应匹配本次任务的媒体数量`);
+    assert.equal(api.getDownloadItemFilename({ ...batchJob, fileNameTemplate: '{用户ID}' }, item),
+      `example_${expected}.jpg`, '自动追加的序号也应使用相同位数');
+  }
 
   if (locale !== 'zh-CN') {
     assert.ok(!html.includes('点击变量会插入到当前正在编辑的模板中'));
@@ -190,7 +198,11 @@ for(const [locale,labels]of [
     assert.ok(html.includes(`id="BetterX-${id}" /> ${labels[index+1]}`),`${locale}: ${id}`);
   }
   assert.ok(html.indexOf(`<summary>${labels[0]}</summary>`)<html.indexOf(`<summary>${localized.uiText('常用功能')}</summary>`));
-  for(const hint of ['以下开关默认关闭；已有选择会保留。','默认开启；至少成功下载帖子内一个媒体后会记录并修改该帖子的下载图标。再次点击已记录帖子的下载按钮时，会先询问是否继续下载。']){
+  for(const hint of [
+    '以下开关默认关闭；已有选择会保留。',
+    '默认开启；至少成功下载帖子内一个媒体后会记录并修改该帖子的下载图标。再次点击已记录帖子的下载按钮时，会先询问是否继续下载。',
+    '隐藏时间线广告、广告卡片和“订阅 Premium”提示（含 Grok Bot 推广），并自动关闭 X AI 订阅推广弹窗。广告帖子不会保存到 BetterX。',
+  ]){
     assert.ok(html.includes(localized.uiText(hint)),`${locale}: missing default-setting guidance`);
     if(locale!=='zh-CN')assert.notEqual(localized.uiText(hint),hint);
   }

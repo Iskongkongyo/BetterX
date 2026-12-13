@@ -78,14 +78,29 @@
     } catch (err) { return ''; }
   }
 
-  function registerVideoPosterMedia(media, mp4Url) {
+  const videoVariantRegistry = new Map();
+  const bestVideoVariantRegistry = new Map();
+
+  function videoAssetKey(url) {
+    const path = String(url).split('?')[0];
+    return path.match(/^https:\/\/video\.twimg\.com\/((?:ext_tw_video|amplify_tw_video|amplify_video)\/\d+)\//i)?.[1] || path;
+  }
+
+  function registerVideoPosterMedia(media, variant, variants) {
+    const mp4Url = variant.url;
     if (!media || !mp4Url) return;
     const posterUrl = media.media_url_https || media.media_url || '';
     const posterKey = getVideoPosterKey(posterUrl);
+    const assetKey = media.media_key || posterKey || videoAssetKey(mp4Url);
+    const previous = bestVideoVariantRegistry.get(assetKey);
+    const best = previous && previous.bitrate > (variant.bitrate || 0) ? previous
+      : { url: mp4Url, bitrate: variant.bitrate || 0 };
+    setBoundedRegistryEntry(bestVideoVariantRegistry, assetKey, best);
+    for (const item of variants) setBoundedRegistryEntry(videoVariantRegistry, videoAssetKey(item.url), assetKey);
     if (!posterKey) return;
     setBoundedRegistryEntry(videoPosterRegistry, posterKey, {
       type: media.type === 'animated_gif' ? 'gif' : 'video',
-      url: mp4Url,
+      url: best.url,
       thumbnailUrl: safeHttpsUrl(posterUrl, ['pbs.twimg.com']),
     });
   }
@@ -104,13 +119,14 @@
         if (mp4s[0]) {
           if (m.type === 'animated_gif') entry.gifs.push(mp4s[0].url);
           else entry.videos.push(mp4s[0].url);
-          registerVideoPosterMedia(m, mp4s[0].url);
+          registerVideoPosterMedia(m, mp4s[0], mp4s);
         }
       }
     }
     entry.photos = uniqueStrings(entry.photos);
     entry.gifs = uniqueStrings(entry.gifs);
     entry.videos = uniqueStrings(entry.videos);
+    if (!entry.photos.length && !entry.gifs.length && !entry.videos.length) return;
     setBoundedRegistryEntry(mediaRegistry, key, entry);
     syncMediaFlagsToPost(key);
   }
@@ -132,6 +148,7 @@
 
   function syncMediaFlagsToPost(idStr) {
     if (!idStr) return;
+    refreshDownloadArticlesForMedia(idStr);
     const post = getPostById(idStr);
     if (!post) return;
     const reg = getRegistryEntry(mediaRegistry, idStr) || getRegistryEntry(cardRegistry, idStr);
@@ -158,7 +175,7 @@
       mp4s.sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
       if (mp4s[0]) {
         (m.type === 'animated_gif' ? acc.gifs : acc.videos).push(mp4s[0].url);
-        registerVideoPosterMedia(m, mp4s[0].url);
+        registerVideoPosterMedia(m, mp4s[0], mp4s);
         return true;
       }
     }
@@ -670,12 +687,15 @@
     }
   }
 
+  function hasRegisteredDownloadVideo(id) {
+    return [mediaRegistry.get(id), cardRegistry.get(id)].some(entry => entry?.videos.length || entry?.gifs.length);
+  }
+
   function extractMediaFromTweetDetail(payload, statusId) {
     const targetId = String(statusId || '');
     if (!payload || !targetId) return false;
     const stack = [payload];
     let scanned = 0;
-    let foundMedia = false;
     while (stack.length && scanned < 12000) {
       const current = stack.pop();
       scanned++;
@@ -691,13 +711,10 @@
         // quoted_status_result / retweeted_status_result 的后代节点中。
         if (candidateId && Array.isArray(media) && media.length) {
           registerMedia(candidateId, media);
-          foundMedia = true;
         }
         const card = candidate.card || (legacy && legacy.card);
         if (candidateId && card) {
           harvestCard(candidateId, card);
-          const cardMedia = cardRegistry.get(candidateId);
-          if (cardMedia && (cardMedia.photos.length || cardMedia.gifs.length || cardMedia.videos.length)) foundMedia = true;
         }
       }
       const children = Array.isArray(current) ? current : Object.values(current);
@@ -705,7 +722,7 @@
         if (child && typeof child === 'object') stack.push(child);
       }
     }
-    return foundMedia;
+    return hasRegisteredDownloadVideo(targetId);
   }
 
   function requestTweetDetailMediaWithGm(url, statusId) {
