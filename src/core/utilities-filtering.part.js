@@ -391,7 +391,7 @@
     const selectedTab = [...document.querySelectorAll(
       '[role="tab"][aria-selected="true"], [data-testid="ScrollSnap-List"] [aria-selected="true"]'
     )].find((tab) => !tab.closest('#BetterX-root'));
-    return (selectedTab?.innerText || selectedTab?.textContent || '').trim();
+    return (selectedTab?.textContent || selectedTab?.innerText || '').trim();
   }
 
   function getHistorySourceInfo(path) {
@@ -458,9 +458,40 @@
     return [...root.querySelectorAll(selector)].filter((element) => element.closest('article') === article);
   }
 
+  function readZeroReflowElementText(element) {
+    if (!element) return '';
+    if (!element.childNodes || !element.childNodes.length) {
+      return element.textContent || element.innerText || '';
+    }
+    let out = '';
+    const walk = (node) => {
+      if (!node) return;
+      if (node.nodeType === 3) {
+        out += node.nodeValue || '';
+        return;
+      }
+      if (node.nodeType !== 1) return;
+      const tag = node.tagName;
+      if (tag === 'ARTICLE' && node !== element) return;
+      if (tag === 'BR') { out += '\n'; return; }
+      if (tag === 'IMG') {
+        const alt = node.getAttribute?.('alt');
+        if (alt && alt.length <= 8) out += alt;
+        return;
+      }
+      const isBlock = node !== element && (tag === 'DIV' || tag === 'P' || tag === 'LI');
+      if (isBlock && out && !out.endsWith('\n')) out += '\n';
+      for (const child of node.childNodes) walk(child);
+      if (isBlock && out && !out.endsWith('\n')) out += '\n';
+    };
+    walk(element);
+    return out.replace(/\n{3,}/g, '\n\n');
+  }
+
   function getPostElementText(element) {
     if (!element) return '';
-    if (!element.querySelector('article')) return element.innerText || '';
+    if (element.childNodes && element.childNodes.length) return readZeroReflowElementText(element);
+    if (!element.querySelector?.('article')) return element.textContent || element.innerText || '';
     const copy = element.cloneNode(true);
     copy.querySelectorAll('article').forEach((nested) => nested.remove());
     return copy.textContent || '';
