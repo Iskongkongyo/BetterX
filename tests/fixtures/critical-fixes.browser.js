@@ -577,6 +577,60 @@
         outer.remove();
       }
     });
+
+    await check('x-web articles without data-testid extract authors, translated text and collapse repost shells cleanly', async () => {
+      const settings = api.state.settings;
+      api.state.settings = {
+        ...settings,
+        hideAds: false,
+        hideAdultSpam: true,
+        adultSpamLevel: 'balanced',
+        adultSpamSkipFollowing: true,
+        adultSpamSkipFollowingReposts: false,
+        adultSpamCustomRulesEnabled: false,
+        skipSources: [],
+      };
+      const column = document.querySelector('main [data-testid="primaryColumn"]');
+      const translated = document.createElement('article');
+      translated.innerHTML = [
+        '<div id="_r_xweb1_-author"><span><a href="/xweb_author"><div dir="auto">XWeb Author</div></a><span>@xweb_author</span></span></div>',
+        '<a href="/xweb_author/status/751001"><time>1h</time></a>',
+        '<div><span>翻译自 日语</span><button type="button">显示原文</button></div>',
+        '<div><span>这是一条没有 data-testid 与 div[lang] 的翻译正文</span></div>',
+        '<div role="group"><button type="button">42</button></div>',
+      ].join('');
+      const repostOuter = document.createElement('article');
+      repostOuter.innerHTML = '<div><a href="/xweb_reposter">转发号</a> 已转帖</div>';
+      const repostInner = document.createElement('article');
+      repostInner.innerHTML = [
+        '<div id="_r_xweb2_-author"><span><a href="/xweb_spam"><div dir="auto">福利号</div></a></span></div>',
+        '<a href="/xweb_spam/status/751002"><time>2h</time></a>',
+        '<div lang="zh">同城约炮，成人视频资源合集，私信免费领取</div>',
+      ].join('');
+      repostOuter.append(repostInner);
+      column.append(translated, repostOuter);
+      try {
+        api.captureArticle(translated);
+        await api.state.dbWriteQueue;
+        const saved = await api.dbGetPost('751001');
+        assert(saved && saved.displayName === 'XWeb Author' && saved.username === '@xweb_author', 'x-web author extraction failed');
+        assert(saved.text.includes('没有 data-testid 与 div[lang] 的翻译正文'), 'x-web translated text extraction failed');
+        assert(!saved.text.includes('显示原文'), 'Buttons should be excluded from fallback text');
+
+        api.applyAdultSpamFiltering();
+        assert(repostOuter.classList.contains('BetterX-adult-spam-hidden'), 'Nested x-web repost shell remained visible after inner spam matched');
+        assert(!repostInner.classList.contains('BetterX-adult-spam-hidden'), 'Hide target should be the outer repost shell without duplicate tracking');
+        api.state.settings = { ...api.state.settings, hideAdultSpam: false };
+        api.applyAdultSpamFiltering();
+        assert(!repostOuter.classList.contains('BetterX-adult-spam-hidden'), 'Disabling adult-spam filtering did not restore the repost shell');
+        return { authorAndTranslatedCaptured: true, repostShellCollapsedAndRestored: true };
+      } finally {
+        translated.remove();
+        repostOuter.remove();
+        api.state.settings = settings;
+        api.applyAdultSpamFiltering();
+      }
+    });
   } catch (error) {
     results.push({ name: 'browser setup', passed: false, error: String(error.stack || error) });
   }

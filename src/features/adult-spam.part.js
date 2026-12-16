@@ -194,8 +194,8 @@
     const fullText = (extractText(article) || '').trim();
     const text = fullText.slice(0, 2500);
     const [socialContextEl] = getPostElements(article, '[data-testid="socialContext"]');
-    const repostContext = (socialContextEl?.innerText || '').trim().slice(0, 300);
-    const isRepost = ADULT_SPAM_REPOST_CONTEXT_RE.test(repostContext);
+    let repostContext = (socialContextEl?.innerText || '').trim().slice(0, 300);
+    let isRepost = ADULT_SPAM_REPOST_CONTEXT_RE.test(repostContext);
     let reposterUsername = '';
     if (isRepost && socialContextEl) {
       // X 通常把 socialContext 的 span 放在转发者链接内部，链接不是它的子节点。
@@ -207,6 +207,21 @@
       const actorMatch = (actorLink?.getAttribute('href') || '').match(/^\/([a-z0-9_]{1,15})(?:[/?#]|$)/i);
       const actorHandle = (actorMatch?.[1] || '').toLowerCase();
       if (actorHandle && !RESERVED_TOP_PATHS.has(actorHandle)) reposterUsername = actorHandle;
+    } else if (!repostContext && typeof getEnclosingRepostWrapper === 'function') {
+      const repostWrapper = getEnclosingRepostWrapper(article);
+      if (repostWrapper) {
+        repostContext = getPostElementText(repostWrapper).replace(/\s+/g, ' ').trim().slice(0, 300);
+        isRepost = ADULT_SPAM_REPOST_CONTEXT_RE.test(repostContext);
+        if (isRepost) {
+          const actorLink = getPostElements(repostWrapper, 'a[href]').find((link) => {
+            const href = link.getAttribute('href') || '';
+            return /^\/[a-z0-9_]{1,15}(?:[/?#]|$)/i.test(href);
+          });
+          const actorMatch = (actorLink?.getAttribute('href') || '').match(/^\/([a-z0-9_]{1,15})(?:[/?#]|$)/i);
+          const actorHandle = (actorMatch?.[1] || '').toLowerCase();
+          if (actorHandle && !RESERVED_TOP_PATHS.has(actorHandle)) reposterUsername = actorHandle;
+        }
+      }
     }
     const rawUsername = String(author.username || '').replace(/^@/, '');
     const username = rawUsername.toLowerCase();
@@ -216,7 +231,7 @@
       return /^(?:https?:\/\/|\/\/)/i.test(href);
     }).length;
     const mentionCount = (text.match(/@[a-z0-9_]{1,15}/gi) || []).length;
-    const hasMedia = getPostElements(article, 'video, [data-testid="tweetPhoto"], img[src*="pbs.twimg.com/media"]').length > 0;
+    const hasMedia = getPostElements(article, 'video, [data-testid="tweetPhoto"], img[src*="pbs.twimg.com/media"], img[src*="video_thumb"]').length > 0;
     const isFollowingTimeline = getCurrentSourceInfo().type === 'following';
     if (isFollowingTimeline) {
       if (isRepost && reposterUsername) rememberFollowingRelation(reposterUsername, true);
@@ -381,7 +396,10 @@
 
   function setAdultSpamHidden(article, decision) {
     // 保留 X 虚拟列表管理的 cellInnerDiv 外壳，只隐藏帖子本身，避免列表节点被反复销毁和重建。
-    const target = article;
+    // 新版 x-web 转帖用无独立永久链接的外层 article 包裹内层原帖，隐藏时一并折叠外层避免残留空转帖壳子。
+    const target = typeof resolveAdultSpamHideTarget === 'function'
+      ? resolveAdultSpamHideTarget(article)
+      : article;
     if (!target || !target.classList) return { hidden: false, changed: false };
     const wasHidden = target.classList.contains('BetterX-adult-spam-hidden');
     if (decision.hidden) {
@@ -398,6 +416,7 @@
 
   function evaluateAndApplyAdultSpam(article, outcome, deferLayoutWhileScrolling) {
     if (!adultSpamFilteringEnabled() || !article || !article.querySelector) return false;
+    if (typeof isPureRepostWrapperArticle === 'function' && isPureRepostWrapperArticle(article)) return false;
     const statusUrl = getStatusLink(article);
     const input = getAdultSpamInput(article, statusUrl);
     const statusId = extractStatusIdFromUrl(statusUrl) || '';
@@ -414,7 +433,10 @@
     if (!cached || cached.version !== adultSpamRulesVersion || cached.fingerprint !== fingerprint) {
       adultSpamCache.set(article, { version: adultSpamRulesVersion, fingerprint, decision });
     }
-    const currentlyHidden = article.classList.contains('BetterX-adult-spam-hidden');
+    const hideTarget = typeof resolveAdultSpamHideTarget === 'function'
+      ? resolveAdultSpamHideTarget(article)
+      : article;
+    const currentlyHidden = hideTarget.classList.contains('BetterX-adult-spam-hidden');
     if (deferLayoutWhileScrolling && isPageScrollBusy() && currentlyHidden !== !!decision.hidden) {
       scheduleAdultSpamLayoutFlush(article);
       if (outcome && typeof outcome === 'object') {
@@ -490,6 +512,26 @@
     const hasCustomKeywords = state.settings.adultSpamCustomRulesEnabled !== false
       && (state.settings.adultSpamKeywords || []).length > 0;
     return !!(state.settings.hideAdultSpam || hasCustomKeywords);
+  }
+
+  function isPureRepostWrapperArticle(article) {
+    if (!article || typeof article.querySelector !== 'function') return false;
+    if (!article.querySelector('article')) return false;
+    // 有独立永久链接的是引用帖，只对无永久链接且带转帖上下文的纯转帖壳子生效。
+    if (getStatusLink(article)) return false;
+    const header = getPostElementText(article).replace(/\s+/g, ' ').trim().slice(0, 300);
+    return ADULT_SPAM_REPOST_CONTEXT_RE.test(header);
+  }
+
+  function getEnclosingRepostWrapper(article) {
+    const outer = article && article.parentElement && typeof article.parentElement.closest === 'function'
+      ? article.parentElement.closest('article')
+      : null;
+    return outer && isPureRepostWrapperArticle(outer) ? outer : null;
+  }
+
+  function resolveAdultSpamHideTarget(article) {
+    return getEnclosingRepostWrapper(article) || article;
   }
 
   function parseAdultSpamWhitelist(raw) {

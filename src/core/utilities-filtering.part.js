@@ -547,7 +547,7 @@
   }
 
   function extractAuthor(article, statusUrl) {
-    const userNameNode = [...article.querySelectorAll('[data-testid="User-Name"]')]
+    const userNameNode = [...article.querySelectorAll('[data-testid="User-Name"], [id$="-author"]')]
       .find((node) => isOwnPostMetadata(article, node))
       || [...article.querySelectorAll('div[dir="ltr"] span')].find((node) => isOwnPostMetadata(article, node));
     const nameLink = userNameNode?.querySelector('a[role="link"], a[href^="/"]');
@@ -562,7 +562,7 @@
 
     let rawDisplayName = '';
     if (nameLink) {
-      const dirLtr = nameLink.querySelector('div[dir="ltr"]') || nameLink.querySelector('span');
+      const dirLtr = nameLink.querySelector('div[dir="ltr"], div[dir="auto"]') || nameLink.querySelector('span');
       rawDisplayName = (dirLtr?.innerText || dirLtr?.textContent || nameLink.innerText || nameLink.textContent || '').trim();
     }
     if (!rawDisplayName && userNameNode) {
@@ -591,8 +591,21 @@
     const nodes = getPostElements(article, '[data-testid="tweetText"]');
     let merged = nodes.map((node) => getPostElementText(node).trim()).filter(Boolean).join('\n');
     if (!merged) {
-      const [langNode] = getPostElements(article, 'div[lang]');
-      merged = getPostElementText(langNode).trim();
+      const langNodes = getPostElements(article, 'div[lang]');
+      merged = langNodes.map((node) => getPostElementText(node).trim()).filter(Boolean).join('\n');
+    }
+    if (!merged && typeof article.cloneNode === 'function') {
+      // X 新版 x-web 移除了 tweetText，自动翻译帖也不一定带 div[lang]；
+      // 跳过无独立永久链接的外层转帖壳子，仅对真实帖子兜底提取正文。
+      const isRepostShell = Boolean(article.querySelector?.('article')) && !getStatusLink(article);
+      if (!isRepostShell) {
+        const copy = article.cloneNode(true);
+        copy.querySelectorAll(
+          'article, [data-testid="User-Name"], [data-testid="socialContext"], [id$="-author"], [data-post-avatar], [role="group"], time, button, svg, video, a[href*="/status/"], .BetterX-download-controls, .BetterX-author-links'
+        ).forEach((el) => el.remove());
+        const fallback = (copy.textContent || '').replace(/\s+/g, ' ').trim();
+        if (fallback && !/^\d{1,2}:\d{2}(?:\s*\/\s*\d{1,2}:\d{2})*$/.test(fallback)) merged = fallback;
+      }
     }
     return (merged || '').slice(0, MAX_CAPTURED_POST_TEXT_LENGTH);
   }
