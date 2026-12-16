@@ -577,6 +577,40 @@
         outer.remove();
       }
     });
+
+    await check('real DOM text extraction preserves line breaks without innerText reflow and pauses hidden videos', async () => {
+      const settings = api.state.settings;
+      api.state.settings = { ...settings, hideAds: false, hideAdultSpam: true, adultSpamLevel: 'balanced', adultSpamSkipFollowing: false, skipSources: [] };
+      const column = document.querySelector('main [data-testid="primaryColumn"]');
+      const rich = document.createElement('article');
+      rich.innerHTML = [
+        '<div data-testid="User-Name"><a href="/multiline"><span>Multi</span></a><a href="/multiline/status/752001"><time>1h</time></a></div>',
+        '<div data-testid="tweetText"><span>第一行</span><br><span>第二行</span><img alt="🔥"><article><div data-testid="tweetText">内嵌忽略</div></article></div>',
+      ].join('');
+      const spamWithVideo = articleFor('752002', '同城约炮，成人视频资源，私信免费领取');
+      const video = document.createElement('video');
+      let pauseCalled = 0;
+      Object.defineProperty(video, 'paused', { value: false, configurable: true });
+      video.pause = () => { pauseCalled++; };
+      spamWithVideo.append(video);
+      column.append(rich, spamWithVideo);
+      try {
+        api.captureArticle(rich);
+        await api.state.dbWriteQueue;
+        const saved = await api.dbGetPost('752001');
+        assert(saved && saved.text === '第一行\n第二行🔥', 'Real DOM zero-reflow extraction lost line break or emoji alt: ' + JSON.stringify(saved?.text));
+
+        api.applyAdultSpamFiltering();
+        assert(spamWithVideo.classList.contains('BetterX-adult-spam-hidden'), 'Adult spam article was not hidden');
+        assert(pauseCalled === 1, 'Hiding an article did not pause its playing video');
+        return { lineBreaksAndEmojiPreserved: true, hiddenVideoPaused: true };
+      } finally {
+        rich.remove();
+        spamWithVideo.remove();
+        api.state.settings = settings;
+        api.applyAdultSpamFiltering();
+      }
+    });
   } catch (error) {
     results.push({ name: 'browser setup', passed: false, error: String(error.stack || error) });
   }

@@ -320,6 +320,7 @@
   function captureAdultSpamScrollAnchors(articles = document.querySelectorAll('article')) {
     const viewportHeight = Math.max(1, window.innerHeight || document.documentElement.clientHeight || 1);
     const candidates = [...articles]
+      .filter((article) => !(article && article.classList && article.classList.contains('BetterX-adult-spam-hidden')))
       .map((article) => {
         const rect = article.getBoundingClientRect();
         return {
@@ -388,6 +389,11 @@
       target.classList.add('BetterX-adult-spam-hidden');
       target.dataset.BetterXAdultSpamReason = `${decision.score} 分：${decision.reasons.join('、')}`;
       adultSpamHiddenArticles.add(target);
+      if (typeof target.querySelectorAll === 'function') {
+        target.querySelectorAll('video').forEach((video) => {
+          try { if (!video.paused && typeof video.pause === 'function') video.pause(); } catch (err) {}
+        });
+      }
     } else {
       target.classList.remove('BetterX-adult-spam-hidden');
       delete target.dataset.BetterXAdultSpamReason;
