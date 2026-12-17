@@ -16,6 +16,7 @@ const script = instrumentUserscript(`
   dbGetPost, dbDeletePost, markPostViewed, deletePost, recordDownloadedPost, openDb, dbPutPost, dbGetAllPosts, dbDeleteMany, dbGetSetting, dbPutSetting, scheduleCrossTabReload, flushCrossTabReload,
   captureArticle, findStatusArticle, getStatusLink, getAdultSpamInput, backupAll, importPosts, closeBetterXDialog,
   startObserver, scanArticles, installNavigationListener, isSafeRegexSource, keywordRuleMatches,
+  harvestXhrResponse, drainNetworkHarvestQueue,
   refreshAuthorLinks, resetAuthorLinksView,
   setPanelView, applySettingsSnapshot, renderNotificationSubscriptions, notificationSubscriptions,
   closeNotificationSyncDifferences,
@@ -26,7 +27,7 @@ const script = instrumentUserscript(`
   setSettingsPartial, applyAdultSpamFiltering,
   applyDismissWidgetHiding,
   repositionBadge, refreshDownloadUi, toggleDownloadPopover, downloadJobs,
-  registerMedia, injectDownloadButtons, handleDownloadClick, closeDownloadMediaPicker,
+  registerMedia, extractMediaFromTweetDetail, injectDownloadButtons, handleDownloadClick, closeDownloadMediaPicker,
   pendingDownloadSelections, pendingDownloadStarts,
   capturePostScreenshot, runPostScreenshot, installPostScreenshotMenu, exportScreenshotDiagnostic,
   screenshotReport: () => lastScreenshotReport,
@@ -225,7 +226,7 @@ try {
   }catch(error){results.push({name:'native mobile touch opens the roleless More sheet and saves a PNG',passed:false,error:String(error.stack||error)});}
   finally{await send('Runtime.evaluate',{expression:'window.__nativeMobileScreenshot?.cleanup()'});}
   console.log(JSON.stringify(results, null, 2));
-  assert.equal(results.length, 56);
+  assert.equal(results.length, 60);
   assert.ok(results.every(result => result.passed), 'One or more browser regressions failed');
   const errors = await send('Runtime.evaluate', { expression: 'window.__browserErrors', returnByValue: true });
   assert.deepEqual(errors.result.value, [], 'Browser emitted unexpected errors');

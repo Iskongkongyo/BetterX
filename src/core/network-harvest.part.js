@@ -12,6 +12,7 @@
   // 视频海报 -> 真实 MP4。引用帖嵌套较深时，DOM 只保留外层帖子 ID，
   // 而 GraphQL 会把媒体登记在内层帖子 ID 下；用页面可见的海报 ID 跨层关联两者。
   const videoPosterRegistry = new Map(); // posterKey -> { type:'video'|'gif', url, thumbnailUrl }
+  const quotedDownloadPostIds = new Map();
   const tweetDetailMediaLookupJobs = new Map(); // statusId -> Promise<boolean>
   // 当全局网络采集没有命中视频时按需查询单帖详情；不依赖浏览器或兼容模式。
   const TWEET_DETAIL_QUERY_ID = 'zAz9764BcLZOJ0JU2wrd1A';
@@ -65,7 +66,7 @@
     return value;
   }
 
-  function getVideoPosterKey(rawUrl) {
+  function getVideoPosterKey(rawUrl, allowMediaPoster = false) {
     if (!rawUrl) return '';
     try {
       const url = new URL(String(rawUrl), 'https://pbs.twimg.com');
@@ -74,7 +75,12 @@
       const directoryMatch = path.match(/\/(amplify_tw_video_thumb|amplify_video_thumb|ext_tw_video_thumb)\/([A-Za-z0-9_-]+)/i);
       if (directoryMatch) return `${directoryMatch[1].toLowerCase()}:${directoryMatch[2]}`;
       const gifMatch = path.match(/\/tweet_video_thumb\/([A-Za-z0-9_-]+)(?:\.[A-Za-z0-9]+)?$/i);
-      return gifMatch ? `tweet_video_thumb:${gifMatch[1]}` : '';
+      if (gifMatch) return 'tweet_video_thumb:' + gifMatch[1];
+      if (allowMediaPoster && url.protocol === 'https:' && url.hostname === 'pbs.twimg.com') {
+        const mediaMatch = path.match(/^\/media\/([A-Za-z0-9_-]+)(?:\.[A-Za-z0-9]+)?$/i);
+        if (mediaMatch) return 'media:' + mediaMatch[1];
+      }
+      return '';
     } catch (err) { return ''; }
   }
 
@@ -90,15 +96,23 @@
     const mp4Url = variant.url;
     if (!media || !mp4Url) return;
     const posterUrl = media.media_url_https || media.media_url || '';
-    const posterKey = getVideoPosterKey(posterUrl);
-    const assetKey = media.media_key || posterKey || videoAssetKey(mp4Url);
+    const posterKey = getVideoPosterKey(posterUrl, true);
+    const genericPoster = posterKey.startsWith('media:');
+    const assetKey = media.media_key || (!genericPoster && posterKey) || videoAssetKey(mp4Url);
     const previous = bestVideoVariantRegistry.get(assetKey);
     const best = previous && previous.bitrate > (variant.bitrate || 0) ? previous
       : { url: mp4Url, bitrate: variant.bitrate || 0 };
     setBoundedRegistryEntry(bestVideoVariantRegistry, assetKey, best);
     for (const item of variants) setBoundedRegistryEntry(videoVariantRegistry, videoAssetKey(item.url), assetKey);
     if (!posterKey) return;
+    // 普通封面图可以重复使用。出现多个视频共用时，要求有明确的引用关系。
+    const previousPoster = videoPosterRegistry.get(posterKey);
+    if (genericPoster && previousPoster && previousPoster.assetKey !== assetKey) {
+      setBoundedRegistryEntry(videoPosterRegistry, posterKey, { assetKey: null });
+      return;
+    }
     setBoundedRegistryEntry(videoPosterRegistry, posterKey, {
+      assetKey,
       type: media.type === 'animated_gif' ? 'gif' : 'video',
       url: best.url,
       thumbnailUrl: safeHttpsUrl(posterUrl, ['pbs.twimg.com']),
@@ -311,6 +325,7 @@
   const AUTHORITATIVE_USER_DETAIL_API_RE = /\/(?:i\/api\/)?(?:graphql\/[^/]+\/UserByScreenName|1\.1\/users\/show\.json)(?:[/?#]|$)/i;
   const TIMELINE_PROFILE_HARVEST_API_RE = /\/(?:i\/api\/)?(?:graphql\/[^/]+\/(?:Home|UserTweets|UserMedia|UserHighlights|TweetDetail|.*Timeline|Bookmarks|Likes|Explore)|2\/timeline\/)/i;
   const AD_TIMELINE_API_RE = /^\/(?:i\/api\/)?graphql\/[^/]+\/(?:[\w]+Timeline|UserTweets(?:AndReplies)?|UserMedia|UserHighlightsTweets|TweetDetail|Bookmarks|Likes|Explore(?:Page|Sidebar)?|GenericTimelineById)\/?$/i;
+  const POST_VIEW_COUNT_API_RE = /^\/(?:i\/api\/)?(?:graphql\/|2\/timeline\/)/i;
   const X_API_HOSTS = new Set(['x.com', 'm.x.com', 'twitter.com', 'api.x.com', 'api.twitter.com']);
   const TIMELINE_PROFILE_HARVEST_LIMIT = 500;
   const timelineHarvestedAuthorLinks = new Map();
@@ -691,7 +706,18 @@
     return [mediaRegistry.get(id), cardRegistry.get(id)].some(entry => entry?.videos.length || entry?.gifs.length);
   }
 
-  function extractMediaFromTweetDetail(payload, statusId) {
+  function rememberQuotedDownloadPost(tweet) {
+    const quoted = tweet.quoted_status_result?.result;
+    const original = quoted?.tweet || quoted || tweet.quoted_status;
+    const quoteId = original?.rest_id || original?.legacy?.id_str || original?.id_str
+      || tweet.legacy?.quoted_status_id_str || tweet.quoted_status_id_str;
+    const id = tweet.rest_id || tweet.id_str || tweet.legacy?.id_str;
+    if (typeof id !== 'string' || typeof quoteId !== 'string' || id === quoteId
+        || !/^\d{1,30}$/.test(id) || !/^\d{1,30}$/.test(quoteId)) return;
+    if (quotedDownloadPostIds.get(id) !== quoteId) setBoundedRegistryEntry(quotedDownloadPostIds, id, quoteId);
+  }
+
+  function extractMediaFromTweetDetail(payload, statusId, lookupQuote = false) {
     const targetId = String(statusId || '');
     if (!payload || !targetId) return false;
     const stack = [payload];
@@ -703,6 +729,7 @@
       const candidates = [current, current.tweet, current.tweet_results && current.tweet_results.result].filter(Boolean);
       for (const candidate of candidates) {
         if (!candidate || typeof candidate !== 'object') continue;
+        rememberQuotedDownloadPost(candidate);
         const legacy = candidate.legacy && typeof candidate.legacy === 'object' ? candidate.legacy : null;
         const candidateId = String(candidate.rest_id || candidate.id_str || candidate.id || (legacy && legacy.id_str) || '');
         const media = (candidate.extended_entities && candidate.extended_entities.media)
@@ -722,10 +749,10 @@
         if (child && typeof child === 'object') stack.push(child);
       }
     }
-    return hasRegisteredDownloadVideo(targetId);
+    return hasRegisteredDownloadVideo(lookupQuote ? quotedDownloadPostIds.get(targetId) : targetId);
   }
 
-  function requestTweetDetailMediaWithGm(url, statusId) {
+  function requestTweetDetailMediaWithGm(url, statusId, lookupQuote) {
     if (typeof GM_xmlhttpRequest !== 'function') return Promise.resolve(false);
     return new Promise((resolve) => {
       try {
@@ -743,7 +770,7 @@
             if (typeof payload === 'string') {
               try { payload = JSON.parse(payload); } catch (err) { resolve(false); return; }
             }
-            resolve(extractMediaFromTweetDetail(payload, statusId));
+            resolve(extractMediaFromTweetDetail(payload, statusId, lookupQuote));
           },
           onerror: () => resolve(false),
           ontimeout: () => resolve(false),
@@ -753,10 +780,11 @@
     });
   }
 
-  function requestTweetDetailMedia(statusId) {
+  function requestTweetDetailMedia(statusId, lookupQuote = false) {
     const id = String(statusId || '');
-    if (!id) return Promise.resolve(false);
-    if (tweetDetailMediaLookupJobs.has(id)) return tweetDetailMediaLookupJobs.get(id);
+    if (!/^\d{1,30}$/.test(id)) return Promise.resolve(false);
+    const jobKey = lookupQuote ? id + ':quote' : id;
+    if (tweetDetailMediaLookupJobs.has(jobKey)) return tweetDetailMediaLookupJobs.get(jobKey);
     const variables = { tweetId: id, withCommunity: false, includePromotedContent: false, withVoice: false };
     const fieldToggles = { withArticleRichContentState: true, withArticlePlainText: false, withGrokAnalyze: false, withDisallowedReplyControls: false };
     const url = `https://x.com/i/api/graphql/${TWEET_DETAIL_QUERY_ID}/TweetResultByRestId?variables=${encodeURIComponent(JSON.stringify(variables))}&features=${encodeURIComponent(JSON.stringify(TWEET_DETAIL_FEATURES))}&fieldToggles=${encodeURIComponent(JSON.stringify(fieldToggles))}`;
@@ -765,17 +793,17 @@
       // https://greasyfork.org/scripts/528890
       // 发现 DOM 视频后直接通过 GM_xmlhttpRequest 查询 TweetResultByRestId，
       // 不依赖全局 fetch/XHR Hook 是否成功，也沿用脚本管理器默认的 Cookie 行为。
-      if (await requestTweetDetailMediaWithGm(url, id)) return true;
+      if (await requestTweetDetailMediaWithGm(url, id, lookupQuote)) return true;
       // 脚本管理器未提供 GM 请求或请求失败时，再用带登录态的同源 fetch 兜底。
       try {
         const payload = await requestXSessionJson(url);
-        return extractMediaFromTweetDetail(payload, id);
+        return extractMediaFromTweetDetail(payload, id, lookupQuote);
       } catch (err) {
         debugLog('same-origin tweet detail lookup failed:', err);
         return false;
       }
-    })().finally(() => tweetDetailMediaLookupJobs.delete(id));
-    tweetDetailMediaLookupJobs.set(id, task);
+    })().finally(() => tweetDetailMediaLookupJobs.delete(jobKey));
+    tweetDetailMediaLookupJobs.set(jobKey, task);
     return task;
   }
 
@@ -897,12 +925,13 @@
   let networkHarvestScheduled = false;
   let networkHarvestDroppedJobs = 0;
 
-  function textMayContainHarvestData(txt, harvestProfileLinks = false) {
+  function textMayContainHarvestData(txt, harvestProfileLinks = false, harvestViewCounts = false) {
     return txt.indexOf('extended_entities') !== -1 || txt.indexOf('binding_values') !== -1
       || txt.indexOf('"following"') !== -1 || txt.indexOf('relationship_perspectives') !== -1
       || txt.indexOf('notifications_settings') !== -1 || txt.indexOf('notifications_enabled') !== -1
       || txt.indexOf('"notifications"') !== -1
-      || (harvestProfileLinks && (txt.includes('profile_bio') || txt.includes('expanded_url') || txt.includes('unwound_url')));
+      || (harvestProfileLinks && (txt.includes('profile_bio') || txt.includes('expanded_url') || txt.includes('unwound_url')))
+      || (harvestViewCounts && txt.includes('"views"'));
   }
 
   function scheduleNetworkHarvestDrain() {
@@ -932,6 +961,7 @@
       type: 'object', stack: [{ value: root, depth: 0 }], processedNodes: 0,
       accountToken, readRevision,
       harvestProfileLinks,
+      harvestViewCounts: Boolean(options?.harvestViewCounts),
       harvestedAuthors: new Map(),
     });
     scheduleNetworkHarvestDrain();
@@ -939,7 +969,8 @@
 
   function tryHarvest(txt, accountToken = ensureNotificationAccount(), readRevision = accountToken.session?.stateRevision || 0, options = null) {
     const harvestProfileLinks = Boolean(options?.harvestProfileLinks) && isAuthorLinksHarvestActive();
-    if (!txt || txt.length > MAX_NETWORK_RESPONSE_BYTES || !textMayContainHarvestData(txt, harvestProfileLinks)) return;
+    const harvestViewCounts = Boolean(options?.harvestViewCounts);
+    if (!txt || txt.length > MAX_NETWORK_RESPONSE_BYTES || !textMayContainHarvestData(txt, harvestProfileLinks, harvestViewCounts)) return;
     if (networkHarvestQueue.length >= MAX_NETWORK_HARVEST_JOBS
         || networkHarvestQueuedChars + txt.length > MAX_NETWORK_HARVEST_QUEUE_CHARS) {
       networkHarvestDroppedJobs++;
@@ -950,17 +981,22 @@
       type: 'text', text: txt, charLength: txt.length,
       accountToken, readRevision,
       harvestProfileLinks,
+      harvestViewCounts,
       harvestedAuthors: new Map(),
     });
     scheduleNetworkHarvestDrain();
   }
 
-  function processHarvestObjectNode(value, depth, stack, accountToken, readRevision, batch, harvestProfileLinks = false, harvestedAuthors = null) {
+  function processHarvestObjectNode(value, depth, stack, accountToken, readRevision, batch, job) {
     if (!value || typeof value !== 'object' || depth > 40) return;
     if (!Array.isArray(value)) {
       harvestFollowingRelationship(value);
       harvestNotificationRelationship(value, accountToken, readRevision, batch);
-      if (harvestProfileLinks) harvestTimelineUserProfileLinks(value, harvestedAuthors);
+      if (job.harvestProfileLinks) harvestTimelineUserProfileLinks(value, job.harvestedAuthors);
+      if (job.harvestViewCounts && value.views) harvestPostViewCount(value);
+      if (value.quoted_status_result || value.legacy?.quoted_status_id_str || value.quoted_status_id_str || value.quoted_status) {
+        rememberQuotedDownloadPost(value);
+      }
       const idStr = value.id_str;
       const ext = value.extended_entities;
       if (idStr && ext && Array.isArray(ext.media)) registerMedia(idStr, ext.media);
@@ -981,6 +1017,7 @@
   function drainNetworkHarvestQueue(deadline) {
     const accountToken = ensureNotificationAccount();
     const authorLinksActive = isAuthorLinksHarvestActive();
+    const viewCountsActive = isPostViewCountHarvestActive();
     const batch = { changed: false };
     let nodeBudget = NETWORK_HARVEST_SLICE_NODES;
     while (networkHarvestQueue.length && nodeBudget > 0) {
@@ -996,17 +1033,22 @@
           type: 'object', stack: [{ value: parsed, depth: 0 }], processedNodes: 0,
           accountToken: job.accountToken, readRevision: job.readRevision,
           harvestProfileLinks, harvestedAuthors: job.harvestedAuthors || new Map(),
+          harvestViewCounts: job.harvestViewCounts,
         };
         networkHarvestQueue[0] = job;
         nodeBudget = Math.max(1, nodeBudget - 50);
       }
-      const harvestProfileLinks = Boolean(job.harvestProfileLinks && authorLinksActive);
+      const options = {
+        harvestProfileLinks: job.harvestProfileLinks && authorLinksActive,
+        harvestedAuthors: job.harvestedAuthors,
+        harvestViewCounts: job.harvestViewCounts && viewCountsActive,
+      };
       while (job.stack.length && nodeBudget > 0 && job.processedNodes < MAX_NETWORK_HARVEST_NODES_PER_JOB) {
         const node = job.stack.pop();
         job.processedNodes++;
         nodeBudget--;
         try {
-          processHarvestObjectNode(node.value, node.depth, job.stack, job.accountToken, job.readRevision, batch, harvestProfileLinks, job.harvestedAuthors);
+          processHarvestObjectNode(node.value, node.depth, job.stack, job.accountToken, job.readRevision, batch, options);
         } catch (err) {}
         if (typeof deadline.timeRemaining === 'function' && deadline.timeRemaining() <= 2) break;
       }
@@ -1040,6 +1082,7 @@
     const harvestOptions = {
       harvestProfileLinks: profileHarvestActive && !isUserDetail
         && isXApiResponse(profileUrl, TIMELINE_PROFILE_HARVEST_API_RE),
+      harvestViewCounts: httpOk && isXApiResponse(profileUrl, POST_VIEW_COUNT_API_RE) && isPostViewCountHarvestActive(),
     };
     if (!isApi && !isUserDetail) return;
     try {
@@ -1166,6 +1209,7 @@
                   const harvestOptions = {
                     harvestProfileLinks: profileHarvestActive && !isUserDetail
                       && isXApiResponse(url, TIMELINE_PROFILE_HARVEST_API_RE),
+                    harvestViewCounts: httpOk && isXApiResponse(url, POST_VIEW_COUNT_API_RE) && isPostViewCountHarvestActive(),
                   };
                   if (res && res.clone && (isApi || isUserDetail)) {
                     if (res.headers && declaredResponseTooLarge((name) => res.headers.get(name))) return;

@@ -64,6 +64,7 @@
         captureArticle(article);
         if (state.settings.hideReposts) updateRepostHiding(article);
         if (state.settings.mediaDownload) injectDownloadButtons(article, false);
+        if (state.settings.postViewCountsEnabled) updatePostViewCount(article);
         if (state.settings.restoreMediaGrid) applyMediaGridLayout(article);
         if (state.settings.bypassAgeRestriction) revealAgeRestricted(article);
         // 向下滚动时 X 通过虚拟列表异步插入帖子；这里是首屏 scanArticles 之外的增量入口。
@@ -104,6 +105,11 @@
         const mutationElement = mutation.target instanceof HTMLElement
           ? mutation.target
           : mutation.target && mutation.target.parentElement;
+        if (mutationElement?.closest(POST_VIEW_COUNT_MARKER)) continue;
+        if (state.settings.postViewCountsEnabled && mutationElement?.closest('article')
+            && (mutation.attributeName === 'href' || mutation.attributeName === 'data-testid' || mutation.removedNodes?.length)) {
+          pendingRoots.add(mutationElement);
+        }
         if (mutation.type === 'attributes' && mutation.attributeName !== 'href') {
           if (AI_SUBSCRIPTION_PROMO_STATE_ATTRIBUTES.includes(mutation.attributeName)) {
             if (mutationElement) sweepAiSubscriptionPromos(mutationElement);
@@ -177,7 +183,7 @@
         for (const node of mutation.addedNodes) {
           if (!(node instanceof HTMLElement)) continue;
           if (node.id === 'BetterX-root' || node.closest && node.closest('#BetterX-root')) continue;
-          if (node.closest?.('.BetterX-author-links')) continue;
+          if (node.closest?.('.BetterX-author-links, ' + POST_VIEW_COUNT_MARKER)) continue;
           if (state.settings.authorLinksEnabled && !isBetterXAuthorLinksNode(node)) {
             if (node.matches('article[data-testid="tweet"]')) invalidateHomeAuthorLinksArticle(node);
             else node.querySelectorAll?.('article[data-testid="tweet"]').forEach(invalidateHomeAuthorLinksArticle);
@@ -259,6 +265,7 @@
     }
     else {
       checkDisappearedPosts();
+      if (state.settings.postViewCountsEnabled) applyPostViewCounts();
       installCleanupTimer();
       installNetworkHookTimer();
     }

@@ -1198,7 +1198,7 @@
 
   const SETTINGS_EFFECT_ORDER = [
     'keywords', 'adultSpam', 'layout', 'theme', 'ads', 'nfl', 'reposts', 'dismissWidgets', 'mediaDownload', 'downloadUi',
-    'ageBypass', 'mediaGrid', 'autoExpand', 'authorLinks', 'firefoxCompatibility', 'badge', 'panelWidth',
+    'ageBypass', 'mediaGrid', 'autoExpand', 'authorLinks', 'postViewCounts', 'firefoxCompatibility', 'badge', 'panelWidth',
   ];
   const SETTINGS_EFFECT_HANDLERS = {
     keywords() {
@@ -1243,6 +1243,7 @@
       if (nextPartial.autoExpandPostText) expandPostShowMore(document);
     },
     authorLinks: refreshAuthorLinks,
+    postViewCounts: applyPostViewCounts,
     firefoxCompatibility(nextPartial) {
       if (!IS_FIREFOX) return;
       state.settings.firefoxCompatibilityPrompted = true;

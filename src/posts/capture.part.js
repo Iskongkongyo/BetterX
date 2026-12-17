@@ -148,6 +148,7 @@
     getArticlesFromScope(scope).forEach((article) => {
       captureArticle(article);
       if (state.settings.hideReposts) updateRepostHiding(article);
+      if (state.settings.postViewCountsEnabled) updatePostViewCount(article);
     });
     if (state.settings.mediaDownload) injectDownloadButtons(scope);
     if (state.settings.restoreMediaGrid) applyMediaGridLayout(scope);

@@ -264,6 +264,8 @@
             <div class="BetterX-adv-label">自动点开帖子正文里的“显示更多 / Show more”；不会展开回复或侧栏内容。</div>
             <label class="BetterX-field inline"><input type="checkbox" id="BetterX-author-links-enabled" /> 显示作者链接</label>
             <div class="BetterX-adv-label">使用推文工具栏按钮直接打开作者简介中的链接和个人网站，而不用访问作者主页。</div>
+            <label class="BetterX-field inline"><input type="checkbox" id="BetterX-post-view-counts-enabled" /> 显示帖子浏览量</label>
+            <div class="BetterX-adv-label">在帖子操作栏显示 X 已加载的浏览量，无需额外请求。</div>
             <div class="BetterX-row BetterX-profile-default-view-row">
               <label class="BetterX-field inline"><input type="checkbox" id="BetterX-profile-default-view-enabled" /> 进入用户主页默认查看</label>
               <select class="BetterX-select" id="BetterX-profile-default-view" aria-label="进入用户主页默认查看">

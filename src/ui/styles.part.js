@@ -6,6 +6,15 @@
   }
 
   function installStyles() {
+    const explainPostButton = 'button:is([aria-label*="Grok" i], [data-testid*="grok" i],'
+      + ' [aria-label="解释这个帖子"], [aria-label="Explain this post" i])';
+    const postActionBarWithGrok = 'article [role="group"]:has([data-testid="reply"], [data-engagement-action="reply"])'
+      + ':has(' + explainPostButton + '):not(:has(article, [role="group"]))';
+    const visiblePostAction = postActionBarWithGrok + ' > :not([hidden], [aria-hidden="true"])';
+    const countedPostAction = ':is(.BetterX-post-view-count, a[href*="/analytics"],'
+      + ' [data-testid="reply"], [data-testid="retweet"], [data-testid="unretweet"],'
+      + ' [data-testid="like"], [data-testid="unlike"], [data-testid="analytics"], [data-testid="viewCount"],'
+      + ' [data-engagement-action="reply"], [data-engagement-action="retweet"], [data-engagement-action="like"])';
     addStyle(`
       #BetterX-root {
         position: fixed; display: flex; left: 16px; bottom: 16px; z-index: 2147483000;
@@ -254,6 +263,17 @@
       .BetterX-author-links-menu a:hover, .BetterX-author-links-menu a:focus-visible {
         background: rgba(29,155,240,.12);
       }
+      .BetterX-post-view-count {
+        display: inline-flex; align-items: center; align-self: center; gap: 3px;
+        white-space: nowrap; color: #536471; font-size: 12px; line-height: 1;
+      }
+      .BetterX-post-view-count::before {
+        content: ''; width: 12px; height: 12px; flex: none;
+        background: linear-gradient(currentColor, currentColor) 1px 100% / 2px 60%,
+          linear-gradient(currentColor, currentColor) 5px 100% / 2px 100%,
+          linear-gradient(currentColor, currentColor) 9px 100% / 2px 44%;
+        background-repeat: no-repeat;
+      }
       .BetterX-download-controls {
         display: inline-flex; align-items: center; justify-content: center; gap: 1px; flex: 0 0 auto;
       }
@@ -280,6 +300,30 @@
       .BetterX-dl-cancel { min-width: 24px; width: 24px; padding: 0; color: rgb(244,33,46); font-size: 17px; }
       .BetterX-dl-cancel:hover { background: rgba(244,33,46,.12); }
       .BetterX-download-controls.in-group { align-self: center; }
+      /* 让计数区先按内容占位，再利用剩余宽度。图标按钮组成紧凑的一组。 */
+      ${postActionBarWithGrok} {
+        align-items: center !important;
+        justify-content: center !important;
+        flex-wrap: wrap !important;
+        gap: 4px clamp(4px, 1.1%, 9px) !important;
+      }
+      ${visiblePostAction} {
+        display: flex; flex-direction: row; place-items: center;
+        justify-content: center !important; align-self: center !important;
+        flex: 0 0 max-content !important; min-inline-size: 34px !important;
+        margin-inline: 0 !important;
+      }
+      ${visiblePostAction}:is(${countedPostAction}, :has(${countedPostAction})) {
+        flex: 1 1 max-content !important;
+        min-inline-size: max-content !important;
+      }
+      ${postActionBarWithGrok} ${explainPostButton},
+      ${postActionBarWithGrok} ${explainPostButton} > div {
+        display: flex !important; align-items: center !important; justify-content: center !important;
+      }
+      ${postActionBarWithGrok} ${explainPostButton} svg {
+        display: block !important; margin-block: 0 !important;
+      }
       .BetterX-download-controls.guest-actions { min-width: 0; flex: 1 1 0%; align-self: center; }
       .BetterX-download-controls.guest-actions .BetterX-dl-btn,
       .BetterX-download-controls.guest-actions .BetterX-dl-cancel { transform: none !important; animation: none !important; }

@@ -371,6 +371,194 @@
       }finally{article.remove();guest.remove();rolelessGuest.remove();nestedHost.remove();}
     });
 
+    await check('Grok action bars keep icon actions compact and give counts more room', async () => {
+      configure(api);
+      const mediaPost = makePost(api, '420014', [photo('grokSpacing')]);
+      const textPost = makePost(api, '420015', []);
+      const posts = [mediaPost, textPost];
+      const icon = '<svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><rect x="2" y="2" width="14" height="14"/></svg>';
+      const rows = posts.map((post, index) => {
+        const row = post.querySelector('[role="group"]');
+        row.style.cssText = 'display:flex;align-items:center;justify-content:flex-start;width:100%';
+        row.insertAdjacentHTML('afterbegin',
+          '<div style="flex:1 1 0"><button data-testid="reply">' + icon + '118</button></div>'
+          + '<div style="flex:1 1 0"><button data-testid="retweet">' + icon + '482</button></div>'
+          + '<div style="flex:1 1 0"><button data-testid="like">' + icon + '7,641</button></div>'
+          + '<div style="margin-inline-start:8px"><div><button aria-label="Grok 操作"><div><div><div>' + icon + '</div></div></div></button></div></div>'
+          + '<div style="margin-inline-start:8px"><button data-testid="bookmark">' + icon + '</button></div>'
+          + '<div style="display:inline-grid"><div><button aria-label="分享帖子">' + icon + '</button></div></div>');
+        const natives = [...row.querySelectorAll('button:not(.BetterX-dl-btn, .BetterX-dl-cancel)')];
+        for (const [i, button] of natives.entries()) {
+          button.style.cssText = 'box-sizing:border-box;padding:0;min-height:34px;width:' + [48, 48, 58, 34, 34, 34][i] + 'px';
+          if (i === 3) button.style.lineHeight = '42px';
+          else {
+            button.style.display = 'flex';
+            button.style.alignItems = 'center';
+            button.style.justifyContent = 'center';
+          }
+        }
+        row.__reactFiber$views = { memoizedProps: { tweet: { id_str: String(420014 + index), views: { count: '1819000' } } } };
+        return row;
+      });
+      const mediaRow = rows[0];
+      const controls = mediaRow.querySelector('.BetterX-download-controls');
+      const grok = mediaRow.querySelector('[aria-label="Grok 操作"]');
+      const grokSlot = grok.parentElement.parentElement;
+      const bookmark = mediaRow.querySelector('[data-testid="bookmark"]');
+      let grokClicks = 0;
+      grok.addEventListener('click', () => grokClicks++);
+      const centerX = box => (box.left + box.right) / 2;
+      const centerY = box => (box.top + box.bottom) / 2;
+      const across = values => Math.max(...values) - Math.min(...values);
+      const assertAligned = row => {
+        const symbols = [...row.querySelectorAll('button:not(.BetterX-dl-btn, .BetterX-dl-cancel) svg')];
+        assert(across(symbols.map(icon => centerY(icon.getBoundingClientRect()))) < 1.5, 'Grok should share the native icon baseline');
+      };
+      const assertSpacing = row => {
+        const children = [...row.children];
+        const firstIcon = children.findIndex(element => element.querySelector('[aria-label="Grok 操作"]'));
+        const counted = children.slice(0, firstIcon);
+        const compact = children.slice(firstIcon).map(element => element.getBoundingClientRect());
+        assert(counted.every(element => element.getBoundingClientRect().width > 75),
+          'Counted actions should receive the spare room, including the view counter');
+        assert(compact.every(slot => slot.width >= 34 && slot.width <= 40),
+          'Icon-only actions should have compact slots');
+        const gaps = compact.slice(1).map((slot, index) => slot.left - compact[index].right);
+        assert(gaps.every(gap => gap >= 4 && gap <= 10), 'Trailing icons should form a compact group');
+        assert([...row.querySelectorAll('button[aria-label], button[data-testid]')].filter(button => !button.closest('.BetterX-download-controls'))
+          .every(button => {
+            const slot = [...row.children].find(element => element.contains(button));
+            return Math.abs(centerX(button.getBoundingClientRect()) - centerX(slot.getBoundingClientRect())) < 1.5;
+          }), 'Native buttons must be centered in their slots');
+      };
+      try {
+        assert(controls && !textPost.querySelector('.BetterX-download-controls'), 'The fixtures should cover both media and text-only posts');
+        for (const post of posts) post.style.width = '720px';
+        for (const enabled of [false, true]) {
+          api.setSettingsPartial({ postViewCountsEnabled: enabled });
+          for (const row of rows) {
+            assert(Boolean(row.querySelector('.BetterX-post-view-count')) === enabled, 'Expected the setting to control the view counter');
+            assertSpacing(row);
+            assertAligned(row);
+          }
+        }
+
+        const nativeCount = document.createElement('div');
+        nativeCount.innerHTML = '<a href="/picker/status/420014/analytics" style="display:inline-block;width:65px">181.9万</a>';
+        grokSlot.before(nativeCount);
+        api.setSettingsPartial({ postViewCountsEnabled: false });
+        assertSpacing(mediaRow);
+        nativeCount.remove();
+        api.setSettingsPartial({ postViewCountsEnabled: true });
+
+        for (const post of posts) post.style.width = '390px';
+        for (const row of rows) {
+          assertAligned(row);
+          assert(across([...row.children].map(element => centerY(element.getBoundingClientRect()))) < 1.5,
+            'An idle toolbar must fit in one line at typical mobile widths');
+        }
+
+        mediaPost.style.width = '278px';
+        api.downloadJobs.set('420014', {
+          id:'420014', statusId:'420014', status:'downloading', items:[{}],
+          itemProgress:[{loaded:40,total:100,totalKnown:true,status:'downloading'}], createdAt:Date.now(),
+        });
+        api.refreshDownloadUi();
+        const cancel = controls.querySelector('.BetterX-dl-cancel');
+        const download = controls.querySelector('.BetterX-dl-btn');
+        const bounds = mediaRow.getBoundingClientRect();
+        const visible = [...mediaRow.querySelectorAll('button')].filter(button => !button.hidden);
+        assert(visible.every(button => {
+          const rect = button.getBoundingClientRect();
+          return rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1;
+        }), 'Controls must not overflow a narrow toolbar');
+        assert(!cancel.hidden && cancel.getBoundingClientRect().width >= 24
+          && download.getBoundingClientRect().top > grok.getBoundingClientRect().top, 'Downloading and cancel controls must wrap and remain usable');
+        click(grok);
+        assert(grokClicks === 1 && mediaRow.contains(bookmark), 'Spacing must preserve the native actions');
+
+        clearJobs(api);
+        grokSlot.remove();
+        assert(getComputedStyle(mediaRow).flexWrap === 'nowrap',
+          'Removing Grok should restore the native layout');
+        bookmark.parentElement.before(grokSlot);
+        api.setSettingsPartial({ mediaDownload: false });
+        assert(!controls.isConnected, 'Disabling downloads should remove the download action');
+        mediaPost.style.width = '720px';
+        assertSpacing(mediaRow);
+        assertAligned(mediaRow);
+      } finally {
+        clearJobs(api);
+        posts.forEach(post => post.remove());
+        api.setSettingsPartial({ mediaDownload: true, postViewCountsEnabled: false });
+      }
+    });
+
+    await check('inline quote players recover blob videos with generic covers without borrowing unrelated media', async () => {
+      configure(api);
+      api.setSettingsPartial({ downloadZip: false });
+      const posts = [];
+      const cover = 'https://pbs.twimg.com/media/quoted_cover.jpg';
+      const makeQuote = (id, poster) => {
+        const article = makePost(api, id, []);
+        const card = document.createElement('div');
+        card.setAttribute('role', 'link');
+        card.innerHTML = '<div data-testid="User-Name"><span>Quoted author</span><time>now</time></div>'
+          + '<div data-testid="tweetText">Quote text</div><div data-testid="tweetPhoto"><div data-testid="videoPlayer">'
+          + '<div data-testid="videoComponent"><video src="blob:https://x.com/fixture"></video></div></div></div>';
+        card.querySelector('video').setAttribute('poster', poster);
+        article.append(card);
+        api.injectDownloadButtons(article);
+        assert(article.querySelector('.BetterX-dl-btn'), 'A quote player should make the download button available');
+        posts.push(article);
+        return article;
+      };
+      const tweet = (id, media) => ({ rest_id: id, legacy: { id_str: id, extended_entities: { media } } });
+      const quoted = video('differentThumb');
+      const outside = video('unrelatedQuote');
+      const link = (id, result) => ({ ...tweet(id, []), quoted_status_result: { result } });
+      const lookup = [];
+      const io = transport(api, async (id, lookupQuote) => {
+        lookup.push([id, lookupQuote]);
+        const results = {
+          '742001': link('742001', tweet('742011', [{ ...video('matchesCover'), media_url_https: cover }])),
+          '742002': link('742002', tweet('742012', [])),
+          '742012': tweet('742012', [quoted]),
+          '742003': tweet('742003', []),
+        };
+        return api.extractMediaFromTweetDetail(
+          { data: { result: results[id], other: tweet('742099', [outside]) } }, id, lookupQuote
+        );
+      });
+      try {
+        const matching = makeQuote('742001', cover + '?name=small');
+        await api.handleDownloadClick(matching, {}, '742001');
+        assert((await waitForJob(api, '742001')).status === 'done', 'The generic poster did not restore its own video');
+        assert(io.requests.length === 1 && io.requests[0].includes('matchesCover.mp4'), 'The cover was saved in place of the MP4');
+
+        const different = makeQuote('742002', 'https://pbs.twimg.com/media/other_cover.jpg');
+        api.registerMedia('742002', [video('outerOwnVideo')]);
+        await api.handleDownloadClick(different, {}, '742002');
+        const job = await waitForJob(api, '742002');
+        assert(job.items.length === 2 && io.requests.some(url => url.includes('differentThumb.mp4')),
+          'The quote reference must resolve even if the outer post already has a video and the quote has a different cover');
+        assert(lookup.some(([id, quote]) => id === '742002' && quote) && lookup.some(([id]) => id === '742012'),
+          'A response containing only the quote reference must try the original post');
+
+        const unknown = makeQuote('742003', 'https://pbs.twimg.com/media/unmatched_cover.jpg');
+        const sharedCover = unknown.querySelector('video').poster;
+        api.registerMedia('742016', [{ ...video('firstSharedCover'), media_url_https: sharedCover }]);
+        api.registerMedia('742017', [{ ...video('secondSharedCover'), media_url_https: sharedCover }]);
+        await api.handleDownloadClick(unknown, {}, '742003');
+        assert(!api.downloadJobs.has('742003') && !io.requests.some(url => /unrelatedQuote|SharedCover/.test(url)),
+          'Unrelated results and shared covers must not attach a video to the wrong quote');
+      } finally {
+        clearJobs(api);
+        io.restore();
+        posts.forEach(article => article.remove());
+      }
+    });
+
     await check('ZIP preserves PNG format, unique long filenames and the best video variant', async () => {
       configure(api);
       api.setSettingsPartial({ downloadFileNameTemplate: 'a'.repeat(160) });

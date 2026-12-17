@@ -374,6 +374,48 @@
         api.setSettingsPartial({silentDownload:false}); api.togglePanel(false); api.refreshDownloadUi();
       }
     });
+    await check('navigation cleanup preserves Bookmarks and Likes tabs on history pages', async () => {
+      const previousUrl = location.href;
+      const { layoutEnabled, layoutCleanNavigation } = api.state.settings;
+      const fixture = document.createElement('div');
+      fixture.innerHTML = '<nav role="navigation" aria-label="主导航">'
+        + '<a href="/i/history" data-nav-bookmarks><div dir="ltr">书签</div></a></nav>'
+        + '<nav role="navigation" aria-label="历史时间线"><div role="tablist" data-testid="ScrollSnap-List">'
+        + '<div role="presentation"><a role="tab" href="/i/history" data-history-bookmarks class="BetterX-layout-clean-hidden">'
+        + '<div dir="ltr"><span>书签</span></div></a></div>'
+        + '<div role="presentation"><a role="tab" href="/i/history/likes" data-history-likes><div dir="ltr">喜欢</div></a></div>'
+        + '</div></nav>';
+      document.querySelector('main').append(fixture);
+      const bookmarks = fixture.querySelector('[data-history-bookmarks]');
+      const likes = fixture.querySelector('[data-history-likes]');
+      const navBookmarks = fixture.querySelector('[data-nav-bookmarks]');
+      const tabList = fixture.querySelector('[role="tablist"]');
+      const visible = tab => getComputedStyle(tab).display !== 'none';
+      try {
+        window.history.replaceState(null, '', '/i/history');
+        api.setSettingsPartial({ layoutEnabled: true, layoutCleanNavigation: true });
+        assert(visible(bookmarks) && visible(likes), 'Old hide marker must be cleared from the history tabs');
+        assert(!visible(navBookmarks), 'The simplified navigation should still hide the main Bookmarks entry');
+
+        api.startObserver();
+        window.history.replaceState(null, '', '/i/history/likes');
+        const updated = bookmarks.cloneNode(true);
+        updated.classList.add('BetterX-layout-clean-hidden');
+        bookmarks.replaceWith(updated);
+        for (let i = 0; i < 20 && !visible(updated); i++) await sleep(30);
+        assert(tabList.contains(updated) && visible(updated) && visible(likes) && !visible(navBookmarks),
+          'A history tab rerender must preserve both tabs without restoring the main navigation link');
+      } finally {
+        api.state.observer?.disconnect();
+        api.state.observerCleanup?.();
+        api.state.viewObserver?.disconnect();
+        fixture.remove();
+        window.history.replaceState(null, '', previousUrl);
+        api.setSettingsPartial({ layoutEnabled, layoutCleanNavigation });
+        await api.state.dbWriteQueue;
+      }
+    });
+
     await check('media grid reports extra items on the fourth tile and keeps its preview link usable', async () => {
       const previous = { ...api.state.settings };
       const host = document.createElement('article');
@@ -548,6 +590,92 @@
         const ids = (await api.dbGetSetting('settings')).downloadedPostIds;
         assert(ids.includes('741003') && ids.includes('741004'), 'Concurrent history lost one download');
       } finally { api.state.settings.trackDownloadedPosts = tracking; frame.remove(); }
+    });
+
+    await check('post view counts use matched local data, preserve native actions and survive virtual-list reuse', async () => {
+      const feed = document.createElement('section');
+      const makePost = (id) => {
+        const article = articleFor(id, 'View count fixture');
+        article.insertAdjacentHTML('beforeend', '<div role="group"><div><button data-testid="reply"></button></div>'
+          + '<div><button data-testid="like"></button></div><div><button data-testid="grok"></button></div></div>');
+        return article;
+      };
+      const post = makePost('740101');
+      const other = makePost('740102');
+      const embedded = makePost('740103');
+      other.append(embedded);
+      feed.append(post, other);
+      document.querySelector('main').append(feed);
+      const getMarker = article => [...article.querySelectorAll('.BetterX-post-view-count')]
+        .find(marker => marker.closest('article') === article);
+      const group = article => article.querySelector('[role="group"]');
+      const toggle = document.querySelector('#BetterX-post-view-counts-enabled');
+      const label = toggle.closest('label');
+      const countData = (rest_id, count, state = 'EnabledWithCount') => ({ rest_id, views: { count, state } });
+      const receive = (tweets, url = 'https://x.com/i/api/graphql/fixture/HomeTimeline') => {
+        const responseText = JSON.stringify({ data: { instructions: tweets.map(result => ({ tweet_results: { result } })) } });
+        api.harvestXhrResponse({ __xvUrl: url, status: 200, responseType: 'text', responseText });
+        api.drainNetworkHarvestQueue({ timeRemaining: () => 100 });
+      };
+      const change = enabled => { toggle.checked = enabled; toggle.dispatchEvent(new Event('change', { bubbles: true })); };
+      const savedObserver = api.state.observer;
+      const sab = Object.assign({}, api.state.settings);
+      try {
+        assert(toggle && !api.state.settings.postViewCountsEnabled, 'View counts must be off by default');
+        assert(label.previousElementSibling.previousElementSibling.querySelector('#BetterX-author-links-enabled'),
+          'The switch must immediately follow Author links');
+        receive([countData('740102', '999')]);
+        group(post).__reactFiber$fixture = { memoizedProps: { liveCounts: { viewCount: 12500 } },
+          return: { memoizedProps: { tweet: { id_str: '740101', views: { count: '600' } } } } };
+        api.startObserver();
+        api.togglePanel(true);
+        api.setPanelView('settings');
+        change(true);
+        assert(getMarker(post)?.title.includes('12,500') && !getMarker(other), 'Expected live count and no off-state harvest');
+        assert(group(post).querySelector('[data-testid="like"]').parentElement.nextElementSibling === getMarker(post)
+          && group(post).querySelector('[data-testid="grok"]'), 'The new entry must preserve the action bar');
+        receive([countData('740102', '99')], 'https://unrelated.invalid/i/api/graphql/fixture/HomeTimeline');
+        await sleep(160);
+        assert(!getMarker(other), 'An unrelated site must not supply counts');
+        receive([countData('740102', '0'), countData('740103', '550')]);
+        await sleep(230);
+        assert(getMarker(other)?.textContent === '0' && getMarker(embedded)?.textContent === '550',
+          'Late responses must match IDs, preserve zero and respect nested post boundaries');
+        const native = document.createElement('a');
+        native.href = '/author/status/740102/analytics';
+        group(other).append(native);
+        await sleep(230);
+        assert(!getMarker(other) && native.isConnected && getMarker(embedded), 'A native counter must prevent duplication');
+        native.remove();
+        await sleep(230);
+        assert(getMarker(other)?.textContent === '0', 'Removing a native entry must restore the fallback');
+        group(post).__reactFiber$fixture.memoizedProps.liveCounts.viewCount = 20000;
+        const permalink = post.querySelector('time').parentElement;
+        permalink.href = '/author/status/740104';
+        await sleep(230);
+        assert(!getMarker(post), 'A recycled node must not retain the older React count');
+        receive([{ tweet: countData('740104', '305') }]);
+        await sleep(230);
+        assert(getMarker(post)?.textContent === '305', 'A recycled node must accept the new post count');
+        receive([countData('740104', '305', 'Disabled')]);
+        await sleep(230);
+        assert(!getMarker(post), 'X-disabled views must be hidden');
+        await api.state.dbWriteQueue;
+        assert((await api.dbGetSetting('settings')).postViewCountsEnabled, 'The setting must persist');
+        change(false);
+        assert(!feed.querySelector('.BetterX-post-view-count'), 'Turning the setting off must clear the indicators');
+        return { nestedPostOwnership: true, nativeAnalyticsPreserved: true, latePayload: true };
+      } finally {
+        api.state.observer?.disconnect();
+        api.state.observerCleanup?.();
+        api.state.viewObserver?.disconnect();
+        if (savedObserver) api.startObserver();
+        api.state.settings = sab;
+        api.setPanelView('vault');
+        api.togglePanel(false);
+        feed.remove();
+        await api.state.dbWriteQueue;
+      }
     });
 
     await check('the observer captures newly wrapped posts with downloads disabled', async () => {

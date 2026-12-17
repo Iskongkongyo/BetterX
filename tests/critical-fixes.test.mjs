@@ -152,6 +152,16 @@ class Article {
   assert.equal(await api.requestTweetDetailMedia('740002'), true);
   assert.equal(fetches, 1, 'An HLS-only target and unrelated MP4 must still use the same-origin fallback');
   assert.deepEqual([...api.mediaRegistry.get('740002').videos], ['https://video.twimg.com/movie.mp4']);
+
+  const quoted = mp4 => ({ ...video('740004', true), quoted_status_result: { result: video('740005', mp4) } });
+  fetches = 0;
+  const quoteApi = loadUserscript('requestTweetDetailMedia, mediaRegistry', '', {
+    GM_xmlhttpRequest(request) { request.onload({ status: 200, response: quoted(false) }); },
+    async fetch() { fetches++; return { ok: true, json: async () => quoted(true) }; },
+  }).__test;
+  assert.equal(await quoteApi.requestTweetDetailMedia('740004', true), true);
+  assert.equal(fetches, 1, 'The outer post MP4 must not suppress the fallback for a quote with only HLS');
+  assert.equal(quoteApi.mediaRegistry.get('740005').videos.length, 1);
 }
 
 console.log('Critical regressions preserve long posts, reject nested regex bypasses, and round-trip bounded JSON backup volumes.');

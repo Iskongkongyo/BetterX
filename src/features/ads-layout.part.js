@@ -607,7 +607,8 @@
         const label = (item.textContent || '').trim();
         if (!LAYOUT_NAV_LABELS.has(label)) return;
         const target = item.closest('a, div[role="link"]');
-        if (target) target.classList.add('BetterX-layout-clean-hidden');
+        // 历史页的书签页签与主导航同名。页面内的页签继续交由 X 管理。
+        if (target && !target.closest('[role="tab"], [role="tablist"]')) target.classList.add('BetterX-layout-clean-hidden');
       });
       getLayoutScopeElements(root, '[data-testid="super-upsell-UpsellCardRenderProperties"]')
         .forEach((el) => el.classList.add('BetterX-layout-clean-hidden'));

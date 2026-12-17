@@ -211,6 +211,47 @@
     + 'img[src*="/amplify_video_thumb/"], img[src*="/tweet_video_thumb/"]';
   const DOWNLOAD_MEDIA_SELECTOR = `[data-testid="tweetPhoto"], img[src*="pbs.twimg.com/media/"], ${DOWNLOAD_VIDEO_SELECTOR}`;
 
+  function findInlineQuoteVideoCard(article) {
+    if (!article?.querySelectorAll) return null;
+    const cards = new Set();
+    for (const node of getPostElements(article, DOWNLOAD_VIDEO_SELECTOR)) {
+      const card = node.closest('[data-testid="quoteTweet"], [data-testid="quoteTweetContainer"], div[role="link"]');
+      if (!card || card.closest('article') !== article) continue;
+      if (card.matches('[data-testid="quoteTweet"], [data-testid="quoteTweetContainer"]')
+          || (card.querySelector('[data-testid="User-Name"]') && card.querySelector('time'))) cards.add(card);
+    }
+    return cards.size === 1 ? cards.values().next().value : null;
+  }
+
+  function getInlineQuoteVideoId(article, statusId, card) {
+    const quotedId = quotedDownloadPostIds.get(String(statusId || ''));
+    const linked = getPostElements(article, 'a[href*="/status/"]', card).find(anchor => anchor.querySelector('time'));
+    const linkedId = linked && extractStatusIdFromUrl(safeHttpsUrl(normalizeUrl(linked.getAttribute('href')), ['x.com', 'twitter.com']));
+    if (linkedId && (linkedId === statusId || quotedId && quotedId !== linkedId)) return '';
+    return quotedId || linkedId || '';
+  }
+
+  function resolveInlineQuoteVideo(article, statusId, card) {
+    for (const video of getPostElements(article, 'video[poster]', card)) {
+      const match = getRegistryEntry(videoPosterRegistry, getVideoPosterKey(video.getAttribute('poster'), true));
+      if (match?.url) return match;
+    }
+    // 海报可能是与接口缩略图不同的封面。只回退到明确的引用帖，且仅在视频可以唯一确定时使用。
+    const quoteId = getInlineQuoteVideoId(article, statusId, card);
+    const entry = [mediaRegistry, cardRegistry].map(registry => getRegistryEntry(registry, quoteId))
+      .find(media => media?.videos.length || media?.gifs.length);
+    if (!entry) return null;
+    const candidates = new Map();
+    for (const [type, urls] of [['video', entry.videos], ['gif', entry.gifs]]) {
+      for (const url of urls) {
+        const path = videoAssetKey(url);
+        const asset = videoVariantRegistry.get(path) || path;
+        candidates.set(asset, { type, url: bestVideoVariantRegistry.get(asset)?.url || url });
+      }
+    }
+    return candidates.size === 1 ? candidates.values().next().value : null;
+  }
+
   function collectMedia(article, statusId) {
     const out = { photos: [], gifs: [], videos: [] };
     const seenPhoto = new Set();
@@ -238,8 +279,8 @@
     getPostElements(article, 'video').forEach((video) => {
       const directUrl = safeHttpsUrl(video.currentSrc || video.src || video.getAttribute('src') || '', ['video.twimg.com']);
       if (!directUrl || !/\.mp4$/i.test(new URL(directUrl).pathname)) return;
-      const poster = getRegistryEntry(videoPosterRegistry, getVideoPosterKey(video.getAttribute('poster')));
-      if (poster) {
+      const poster = getRegistryEntry(videoPosterRegistry, getVideoPosterKey(video.getAttribute('poster'), true));
+      if (poster?.url) {
         if (poster.type === 'gif') addGif(poster.url);
         else addVideo(poster.url);
         return;
@@ -265,12 +306,16 @@
       + 'img[src*="/ext_tw_video_thumb/"], img[src*="/tweet_video_thumb/"]'
     ).forEach((element) => {
       const poster = element.getAttribute('poster') || element.currentSrc || element.src || '';
-      const posterKey = getVideoPosterKey(poster);
+      const posterKey = getVideoPosterKey(poster, element.matches('video'));
       const matched = posterKey ? getRegistryEntry(videoPosterRegistry, posterKey) : null;
       if (!matched || !matched.url) return;
       if (matched.type === 'gif') addGif(matched.url);
       else addVideo(matched.url);
     });
+    const quoteCard = findInlineQuoteVideoCard(article);
+    const quotedVideo = quoteCard && resolveInlineQuoteVideo(article, statusId, quoteCard);
+    if (quotedVideo?.type === 'gif') addGif(quotedVideo.url);
+    else if (quotedVideo) addVideo(quotedVideo.url);
     if (!out.photos.length && !out.gifs.length && !out.videos.length && statusId) {
       const card = getRegistryEntry(cardRegistry, String(statusId));
       if (card) {
@@ -801,6 +846,11 @@
   function needsOnDemandVideoLookup(article, statusId) {
     if (!articleMayContainVideo(article)) return false;
     const id = String(statusId || '');
+    const card = findInlineQuoteVideoCard(article);
+    if (card) {
+      if (!resolveInlineQuoteVideo(article, id, card)) return true;
+      if (!getPostElements(article, DOWNLOAD_VIDEO_SELECTOR).some(node => !card.contains(node))) return false;
+    }
     return !hasRegisteredDownloadVideo(id);
   }
 
@@ -1318,9 +1368,18 @@
         scheduleDownloadUiRefresh();
         showToast('正在获取视频地址…');
         try {
-          await requestTweetDetailMedia(statusId);
+          const quoteCard = findInlineQuoteVideoCard(article);
+          const lookupQuote = Boolean(quoteCard && !resolveInlineQuoteVideo(article, id, quoteCard));
+          await requestTweetDetailMedia(statusId, lookupQuote);
           // X 可能在查询期间复用文章节点；不能把新帖的 DOM 媒体放进旧帖任务。
-          if (getDownloadPostIdentity(article).id !== id) return;
+          if (getDownloadPostIdentity(article).id !== id || state.settings.mediaDownload === false) return;
+          if (lookupQuote && findInlineQuoteVideoCard(article) === quoteCard) {
+            const quoteId = getInlineQuoteVideoId(article, id, quoteCard);
+            if (quoteId && !hasRegisteredDownloadVideo(quoteId) && !resolveInlineQuoteVideo(article, id, quoteCard)) {
+              await requestTweetDetailMedia(quoteId);
+              if (getDownloadPostIdentity(article).id !== id) return;
+            }
+          }
           items = collectDownloadItems(article, statusId);
         } catch (error) {
           debugLog('download media lookup failed:', error);

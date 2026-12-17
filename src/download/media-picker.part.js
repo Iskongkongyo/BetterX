@@ -11,8 +11,8 @@
       const poster = video.getAttribute('poster') || '';
       const directUrl = safeHttpsUrl(video.currentSrc || video.src || '', ['video.twimg.com']);
       if (directUrl) previews.set(directUrl, poster);
-      const matched = getRegistryEntry(videoPosterRegistry, getVideoPosterKey(poster));
-      if (matched) previews.set(matched.url, poster);
+      const matched = getRegistryEntry(videoPosterRegistry, getVideoPosterKey(poster, true));
+      if (matched?.url) previews.set(matched.url, poster);
     });
     return items.map((item) => {
       const gifId = item.mediaType === 'gif' && item.url.match(/\/tweet_video\/([A-Za-z0-9_-]+)\.mp4(?:\?|$)/);

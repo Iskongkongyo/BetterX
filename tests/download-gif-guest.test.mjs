@@ -186,6 +186,7 @@ const clickContext = {
   uiConfirm: () => { confirmationCount++; return true; },
   collectDownloadItems: () => [{ url: 'https://video.twimg.com/example.mp4', ext: 'mp4' }],
   needsOnDemandVideoLookup: () => true,
+  findInlineQuoteVideoCard: () => null,
   requestTweetDetailMedia: () => { lookupCount++; return new Promise((resolve) => { finishLookup = resolve; }); },
   scheduleDownloadUiRefresh: () => {}, showToast: () => {},
   startDownloadJob: () => { startedCount++; },
