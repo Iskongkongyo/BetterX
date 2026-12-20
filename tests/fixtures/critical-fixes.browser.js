@@ -241,6 +241,117 @@
       for (const article of [...articles,positive]) article.remove();
       return {benignPosts:texts.length,modes:2,benignCaptured:true,adultPromotionFiltered:true,userOverridesVerified:true};
     });
+    await check('redesigned reposts distinguish original, reposter and quote when applying follow exemptions', async () => {
+      const saved = { ...api.state.settings };
+      const card = document.createElement('div');
+      card.setAttribute('role', 'article');
+      card.dataset.href = '/newposter/status/775101';
+      card.setAttribute('aria-labelledby', 'filter-social filter-author filter-time filter-text filter-attachments');
+      card.innerHTML = '<article role="none"><div id="filter-social"><svg data-icon="icon-repost-fill"></svg>'
+        + '<a href="/sharedby">Example</a></div><article role="none"><div id="filter-author">'
+        + '<a href="/newposter">Author</a></div><a id="filter-time" href="/newposter/status/775101">1h</a>'
+        + '<span id="filter-text">成人视频资源，私信领取</span>'
+        + '<div id="filter-attachments"><article><div lang="zh">quoted text</div></article></div></article></article>';
+      const follow = (name, following) => api.harvestFollowingRelationship({
+        core: { screen_name: name }, relationship_perspectives: { following },
+      });
+      try {
+        document.querySelector('main').append(card);
+        Object.assign(api.state.settings, { hideAdultSpam: true, adultSpamCustomRulesEnabled: true,
+          adultSpamSkipFollowing: true, adultSpamSkipFollowingReposts: false, adultSpamWhitelist: [], adultSpamKeywords: [] });
+        const post = card.querySelector('#filter-author').closest('article');
+        const input = api.getAdultSpamInput(post, api.getStatusLink(post));
+        assert(input.username === 'newposter' && input.isRepost && input.reposterUsername === 'sharedby',
+          'A nested repost must use the outer social label and the inner author');
+        assert(!api.getAdultSpamInput(card.querySelector('#filter-attachments article')).isRepost,
+          'The quote inherited the repost context');
+        follow('SharedBy', true);
+        assert(api.scoreAdultSpam(input).hidden, 'A followed reposter alone should not exempt the original');
+        api.state.settings.adultSpamSkipFollowingReposts = true;
+        assert(!api.scoreAdultSpam(input).hidden, 'The optional reposter exemption was missed');
+        follow('SharedBy', false);
+        assert(api.scoreAdultSpam(input).hidden, 'An unfollowed reposter should lose the exemption');
+        follow('NewPoster', true);
+        assert(!api.scoreAdultSpam(input).hidden, 'Following the original author should exempt this post');
+        follow('NewPoster', false);
+        api.applyAdultSpamFiltering();
+        assert(post.classList.contains('BetterX-adult-spam-hidden'), 'The labeled body should be filtered without a lang attribute');
+        api.setSettingsPartial({ adultSpamWhitelist: ['newposter'] });
+        assert(!post.classList.contains('BetterX-adult-spam-hidden'), 'Whitelisting the original must restore it');
+      } finally {
+        card.remove();
+        api.applySettingsSnapshot(saved);
+        await api.state.dbWriteQueue;
+      }
+    });
+
+    await check('age masks respect body and quote ownership, late media, virtual row reuse and disabling', async () => {
+      const saved = { ...api.state.settings };
+      const card = document.createElement('div');
+      card.setAttribute('role', 'article');
+      card.dataset.href = '/fixture/status/775201';
+      card.setAttribute('aria-labelledby', 'age-author age-time age-text age-attachments');
+      card.innerHTML = '<article role="none"><div><div id="age-author"><a href="/fixture">Author</a></div>'
+        + '<a id="age-time" href="/fixture/status/775201">1h</a><div lang="zh"><span id="age-text">如何设置敏感内容提示</span></div>'
+        + '<div role="group"><button>Reply</button></div></div></article>';
+      const post = card.querySelector('article');
+      const group = post.querySelector('[role="group"]');
+      const attachments = document.createElement('div');
+      attachments.id = 'age-attachments';
+      const photo = { type: 'photo', media_url_https: 'https://pbs.twimg.com/media/fixtureAge.jpg' };
+      try {
+        Object.assign(api.state.settings, { mediaDownload: false, bypassAgeRestriction: true });
+        document.querySelector('main').append(card);
+        api.registerMedia('775201', [photo]);
+        api.unlockAgeRestricted(post);
+        assert(!post.querySelector('.BetterX-mask-hidden, .BetterX-unlocked'), 'A discussion of sensitive content is not a mask');
+        group.before(attachments);
+        attachments.innerHTML = '<article><span>年龄限制</span><button>显示</button></article>';
+        api.unlockAgeRestricted(post);
+        assert(!post.querySelector('.BetterX-unlocked'), 'A nested warning cannot replace the outer post');
+        attachments.innerHTML = '<div><p>此媒体可能包含敏感内容</p><button>显示</button></div>';
+        api.unlockAgeRestricted(post);
+        api.unlockAgeRestricted(post);
+        const image = post.querySelector('.BetterX-unlocked img');
+        assert(image && image.src.includes('name=orig') && image.closest('a').pathname === '/fixture/status/775201/photo/1',
+          'The photo should be full size and open its own post');
+        image.loading = 'eager';
+        await image.decode();
+        assert(image.naturalWidth && post.querySelectorAll('.BetterX-unlocked').length === 1, 'Repeated scans must preserve one image grid');
+        assert(!group.closest('.BetterX-mask-hidden') && !post.querySelector('#age-text').closest('.BetterX-mask-hidden')
+          && getComputedStyle(attachments).display === 'none', 'Only the media block should be hidden');
+        card.dataset.href = '/fixture/status/775202';
+        post.querySelector('#age-time').href = card.dataset.href;
+        api.unlockAgeRestricted(post);
+        assert(!image.isConnected && getComputedStyle(attachments).display !== 'none',
+          'A reused card must not display old media while waiting');
+        const url = 'https://video.twimg.com/ext_tw_video/775202/vid/fixture.mp4';
+        api.registerMedia('775202', [{ type: 'video', video_info: { variants: [{ url, content_type: 'video/mp4' }] } }]);
+        const video = post.querySelector('.BetterX-unlocked video');
+        assert(video?.src === url && video.playsInline && video.controls, 'Late MP4 registration must retry with downloads off');
+        attachments.replaceChildren();
+        api.unlockAgeRestricted(post);
+        assert(!video.isConnected && !post.querySelector('.BetterX-mask-hidden'), 'A removed warning must restore native content');
+        attachments.innerHTML = '<span>Age-restricted</span>';
+        api.unlockAgeRestricted(post);
+        assert(post.querySelector('.BetterX-unlocked video'), 'An English warning should trigger the replacement');
+        const stillWaiting = articleFor('775203', 'Ordinary body');
+        stillWaiting.insertAdjacentHTML('beforeend', '<div><span>敏感媒体</span><button>显示</button></div>');
+        card.append(stillWaiting);
+        api.unlockAgeRestricted(stillWaiting);
+        assert(api.waitingAgeMedia.has(stillWaiting), 'An unresolved mask should wait for matching media');
+        api.state.settings.bypassAgeRestriction = false;
+        api.applyAgeBypass();
+        api.registerMedia('775203', [photo]);
+        assert(!stillWaiting.querySelector('.BetterX-unlocked'), 'Late media must not reactivate a disabled feature');
+        assert(!post.querySelector('.BetterX-mask-hidden, .BetterX-unlocked') && !api.waitingAgeMedia.size,
+          'Disabling the setting must clear all replacements and pending media');
+      } finally {
+        card.remove();
+        Object.assign(api.state.settings, saved);
+        api.applyAgeBypass();
+      }
+    });
     await check('desktop icon position survives viewport changes and cancelled drags', async () => {
       const frame = document.createElement('iframe');
       frame.style.cssText = 'width:900px;height:600px;border:0';
@@ -374,6 +485,219 @@
         api.setSettingsPartial({silentDownload:false}); api.togglePanel(false); api.refreshDownloadUi();
       }
     });
+    await check('redesigned cards keep author links, repost hiding and semantic timeline layout working', async () => {
+      const previous = { ...api.state.settings };
+      const previousUrl = location.href;
+      const legacyPrimary = document.querySelector('[data-testid="primaryColumn"]');
+      const originalGetValue = window.GM_getValue;
+      const host = document.createElement('div');
+      host.innerHTML = '<nav style="width:160px"><a href="/home">Home</a><a href="/notifications">Notifications</a></nav>'
+        + '<div style="display:flex"><main style="width:380px"><ul></ul></main>'
+        + '<aside style="width:240px">Sidebar</aside></div><aside data-unrelated>Other panel</aside>';
+      const main = host.querySelector('main');
+      const nav = host.querySelector('nav');
+      const sidebar = host.querySelector('aside');
+      const other = host.querySelector('[data-unrelated]');
+      const card = document.createElement('div');
+      card.setAttribute('role', 'article');
+      card.setAttribute('data-href', '/newauthor/status/750101');
+      card.setAttribute('aria-labelledby', 'modern-social modern-author modern-time');
+      card.innerHTML = '<a href="/newauthor/status/750101" aria-hidden="true"></a>'
+        + '<article role="none"><div id="modern-social"><a href="/reposter">Somebody 已转帖</a></div>'
+        + '<article role="none"><div style="display:flex;gap:8px"><div id="modern-author">'
+        + '<a href="/newauthor"><div dir="auto">New Author</div></a></div>'
+        + '<a id="modern-time" href="/newauthor/status/750101">12月18日</a>'
+        + '<button aria-haspopup="menu" data-slot="xds-menu-trigger" style="width:30px;height:30px">'
+        + '<svg><use href="#icon-more-dots-hor"></use></svg></button></div>'
+        + '<div lang="zh">Post text</div></article></article>';
+      const visible = node => getComputedStyle(node).display !== 'none';
+      const until = async (predicate, message) => {
+        for (let i = 0; i < 35 && !predicate(); i++) await sleep(30);
+        assert(predicate(), message);
+      };
+      const authorButton = () => card.querySelector('.BetterX-author-links');
+      try {
+        legacyPrimary?.removeAttribute('data-testid');
+        document.body.append(host);
+        window.history.replaceState(null, '', '/home');
+        window.GM_getValue = (key, fallback) => key === 'betterx_author_links:newauthor'
+          ? { links: [{ href: 'https://example.test/', label: 'example.test' }], expiresAt: Date.now() + 60000 }
+          : originalGetValue(key, fallback);
+        api.setSettingsPartial({
+          authorLinksEnabled: true, hideReposts: false, hideAds: false, hideAdultSpam: false,
+          layoutEnabled: true, layoutAutoWidth: false, timelineWidth: 520, layoutHideLeftbar: false,
+          layoutHideSidebar: false, layoutFillCenter: false, skipSources: [],
+        });
+        api.startObserver();
+        const item = document.createElement('li');
+        item.append(card);
+        main.querySelector('ul').append(item);
+        await until(() => authorButton() && main.classList.contains('BetterX-layout-primary'),
+          'A late redesigned card needs the author link and layout bindings');
+        const post = api.state.posts.find(entry => entry.id === '750101');
+        assert(post?.displayName === 'New Author' && post.timeLabel === '12月18日',
+          'Archive must use the redesigned author and time labels');
+        assert(card.querySelectorAll('.BetterX-author-links').length === 1, 'The nested articles must share one author button');
+        const timeLink = card.querySelector('#modern-time');
+        timeLink.setAttribute('href', '/newauthor/status/750102');
+        await until(() => !authorButton(), 'An identity change must clear the old author control while the card is being reused');
+        assert(!api.state.posts.some(entry => entry.id === '750102'), 'A partially reused card must not archive the old content under the new ID');
+        timeLink.setAttribute('href', '/newauthor/status/750101');
+        await until(() => authorButton(), 'Restoring the post identity must restore the cached author link');
+
+        window.history.replaceState(null, '', '/newauthor/status/750101');
+        api.refreshAuthorLinks();
+        await until(() => authorButton() && !authorButton().dataset.betterxAuthorLinks,
+          'The redesigned detail page must show its author link');
+        window.history.replaceState(null, '', '/home');
+        api.refreshAuthorLinks();
+
+        api.setSettingsPartial({ layoutHideLeftbar: true, layoutHideSidebar: true, hideReposts: true });
+        assert(!visible(nav) && !visible(sidebar) && visible(other) && visible(main), 'Layout must hide only the semantic sidebars');
+        assert(!visible(card), 'The repost marker on the outer card must hide the entire card');
+        card.querySelector('#modern-social').remove();
+        await until(() => visible(card), 'A reused card without the repost marker must reappear');
+        api.setSettingsPartial({ layoutEnabled: false });
+        assert(visible(nav) && visible(sidebar), 'Disabling wide layout must restore both sidebars');
+      } finally {
+        api.state.observer?.disconnect(); api.state.observerCleanup?.(); api.state.viewObserver?.disconnect();
+        window.GM_getValue = originalGetValue;
+        window.history.replaceState(null, '', previousUrl);
+        host.remove();
+        legacyPrimary?.setAttribute('data-testid', 'primaryColumn');
+        api.applySettingsSnapshot(previous);
+        await api.state.dbWriteQueue;
+      }
+    });
+
+    await check('the native app-frame grids release sidebar tracks and measure unmodified X widths', async () => {
+      const previous = { ...api.state.settings };
+      const host = document.createElement('div');
+      host.style.width = '1440px';
+      host.innerHTML = '<div data-app-frame style="--fixture-left:256px;--fixture-main:600px">'
+        + '<div data-fixture-outer><div data-app-frame-nav><div><a href="/home">X</a>'
+        + '<nav><a href="/home">Home</a><a href="/explore">Explore</a></nav>'
+        + '<a href="/compose/post">Compose</a><button>Account</button></div></div>'
+        + '<div data-fixture-content><main><div class="max-w-[var(--x-timeline-max-width,600px)]">Timeline</div></main>'
+        + '<aside>Right sidebar</aside></div></div></div>';
+      const frame = host.querySelector('[data-app-frame]');
+      const nav = host.querySelector('[data-app-frame-nav]');
+      const main = host.querySelector('main');
+      const feed = main.firstElementChild;
+      const sidebar = host.querySelector('aside');
+      const native = document.createElement('style');
+      native.textContent = '[data-app-frame]{box-sizing:border-box;width:100%;max-width:1280px;margin:auto}'
+        + '[data-fixture-outer]{display:grid;grid-template-columns:auto minmax(0,1fr)}'
+        + '[data-app-frame-nav]>div{width:var(--fixture-left)}'
+        + '[data-fixture-content]{display:grid;grid-column:2;grid-template-columns:var(--fixture-main) minmax(0,1fr);min-width:0}'
+        + '[data-fixture-content]>main{width:100%;max-width:var(--fixture-main);min-width:0}'
+        + '[data-fixture-content]>main>div{width:100%;max-width:var(--x-timeline-max-width,var(--fixture-main));min-height:100px}';
+      const width = element => Math.round(element.getBoundingClientRect().width);
+      const visible = element => getComputedStyle(element).display !== 'none';
+      const near = (actual, expected, message) => assert(Math.abs(actual - expected) <= 1, message + ': ' + actual + ' vs ' + expected);
+      try {
+        document.head.append(native);
+        document.body.append(host);
+        api.setSettingsPartial({ layoutEnabled: true, layoutAutoWidth: true, layoutHideLeftbar: false, layoutHideSidebar: false,
+          layoutFillCenter: false, layoutCleanNavigation: false, layoutHideMessageGrok: false });
+        near(api.state.detectedTimelineWidth, 600, 'The native timeline width must be detected');
+        near(api.state.detectedLeftbarWidth, 256, 'The full left rail width must be detected');
+        const right = width(sidebar);
+        api.setSettingsPartial({ layoutHideLeftbar: true });
+        assert(!visible(nav) && visible(sidebar), 'The whole left rail, including logo and account, must be hidden');
+        near(width(main), width(frame) - right, 'Hiding left must release its grid column');
+        near(width(feed), width(main), 'The nested timeline cap must also expand');
+        near(width(sidebar), right, 'The remaining right rail should retain its native width');
+
+        api.setSettingsPartial({ layoutHideLeftbar: false, layoutHideSidebar: true });
+        assert(visible(nav) && !visible(sidebar), 'The left rail should be restored while hiding right');
+        near(width(main), width(frame) - 256, 'Hiding right must release its inner grid column');
+        api.setSettingsPartial({ layoutFillCenter: true });
+        assert(!visible(nav) && !visible(sidebar), 'Fill center must hide both sidebars');
+        near(width(main), width(host), 'Fill center must release both grids and the app-frame cap');
+        near(width(feed), width(host), 'The actual feed must use the full available width');
+        near(api.state.detectedTimelineWidth, 600, 'Expanded width must not replace the original width in the settings');
+
+        api.setSettingsPartial({ layoutFillCenter: false, layoutHideSidebar: false });
+        frame.style.setProperty('--fixture-left', '72px');
+        frame.style.setProperty('--fixture-main', '540px');
+        for (let i = 0; i < 30 && api.state.detectedLeftbarWidth !== 72; i++) await sleep(30);
+        near(api.state.detectedLeftbarWidth, 72, 'The responsive icon rail must be reread');
+        near(api.state.detectedTimelineWidth, 540, 'A native timeline resize must update the width setting');
+        api.setSettingsPartial({ layoutAutoWidth: false, layoutHideLeftbar: false, layoutHideSidebar: false,
+          timelineWidth: 550, leftbarWidth: 180 });
+        near(width(nav), 180, 'Manual width must apply to the entire left rail');
+        near(width(feed), 550, 'Manual width must apply to the feed and its inner cap');
+        api.setSettingsPartial({ layoutAutoWidth: true, layoutFillCenter: true });
+        near(api.state.detectedLeftbarWidth, 72, 'Manual-to-auto must measure the original rail even with both sides hidden');
+        near(api.state.detectedTimelineWidth, 540, 'Manual-to-auto must measure the original center before expansion');
+        api.setSettingsPartial({ layoutEnabled: false });
+        assert(visible(nav) && visible(sidebar) && !frame.classList.contains('BetterX-layout-app-frame'),
+          'Disabling wide layout must remove its layout bindings');
+        near(width(nav), 72, 'The native responsive rail must be restored');
+        near(width(feed), 540, 'The native feed width must be restored');
+      } finally {
+        host.remove(); native.remove(); api.applySettingsSnapshot(previous); await api.state.dbWriteQueue;
+      }
+    });
+
+    await check('redesigned layout controls hide the floating docks and simplify navigation independently', async () => {
+      const previous = { ...api.state.settings };
+      const fixture = document.createElement('div');
+      fixture.innerHTML = '<nav aria-label="主要"><a href="/home">Home</a><a href="/explore">Explore</a>'
+        + '<a href="/i/chat" data-part="chat-nav">Chat</a><a href="/i/grok" data-part="grok-nav">Grok</a>'
+        + '<a href="/i/history" data-part="history">History</a><a href="/i/jf/creators/studio" data-part="studio">Creator Studio</a>'
+        + '<a href="/i/premium_sign_up" data-part="premium-nav">Premium</a>'
+        + '<button data-part="home-more">More</button></nav>'
+        + '<aside><section data-part="premium"><div><h2>订阅 Premium</h2><p>Learn about Premium</p>'
+        + '<a href="/i/premium_sign_up" data-slot="xds-button">订阅</a></div></section>'
+        + '<nav aria-label="页脚" data-part="footer"><a href="/tos">Terms</a></nav>'
+        + '<div data-part="other">Other content</div></aside>'
+        + '<div data-part="grok-dock" data-slot="xds-dock-window">'
+        + '<button data-slot="xds-dock-launcher"><svg data-icon="icon-logo-grok"></svg></button>'
+        + '<div data-slot="xds-dock-panel" aria-label="Grok"></div></div>'
+        + '<div data-part="chat-dock" data-slot="xds-dock-window">'
+        + '<button data-slot="xds-dock-launcher"><svg data-icon="icon-chat"></svg></button>'
+        + '<div data-slot="xds-dock-panel" aria-label="聊天" hidden></div></div>'
+        + '<div data-part="other-dock" data-slot="xds-dock-window"><button data-slot="xds-dock-launcher">Other</button></div>'
+        + '<nav aria-label="Personal links"><a data-part="other-link" href="/i/jf/creators/studio">Related link</a></nav>'
+        + '<article><button data-part="post-grok"><svg data-icon="icon-logo-grok"></svg></button>'
+        + '<nav data-part="post-footer" aria-label="页脚">Embedded navigation</nav></article>';
+      document.body.append(fixture);
+      const part = name => fixture.querySelector('[data-part="' + name + '"]');
+      const visible = name => getComputedStyle(part(name)).display !== 'none';
+      const navHidden = ['studio', 'premium-nav', 'premium', 'footer'];
+      const preserved = ['chat-nav', 'grok-nav', 'history', 'home-more', 'other-dock', 'other-link', 'other', 'post-grok', 'post-footer'];
+      try {
+        api.setSettingsPartial({ layoutEnabled: true, layoutCleanNavigation: true, layoutHideMessageGrok: false,
+          layoutHideLeftbar: false, layoutHideSidebar: false, layoutFillCenter: false, hideAds: false });
+        assert(navHidden.every(name => !visible(name)), 'The redesigned navigation, Premium card and footer must be simplified');
+        assert(['grok-dock', 'chat-dock', ...preserved].every(visible), 'Navigation cleanup hid unrelated controls');
+
+        api.startObserver();
+        part('studio').href = '/home';
+        assert(visible('studio'), 'A reused navigation link should be restored');
+        part('premium').querySelector('a').href = '/home';
+        for (let i = 0; i < 20 && !visible('premium'); i++) await sleep(30);
+        assert(visible('premium'), 'A reused Premium card must be restored');
+        part('studio').href = '/i/jf/creators/studio';
+        part('premium').querySelector('a').href = '/i/premium_sign_up';
+        for (let i = 0; i < 20 && visible('premium'); i++) await sleep(30);
+        assert(navHidden.every(name => !visible(name)), 'Dynamically rebuilt links should be simplified again');
+
+        api.setSettingsPartial({ layoutCleanNavigation: false, layoutHideMessageGrok: true });
+        assert(navHidden.every(visible), 'Turning off navigation cleanup must restore the sidebar and footer');
+        assert(!visible('grok-dock') && !visible('chat-dock') && preserved.every(visible), 'Only the two floating docks should be hidden');
+        part('grok-dock').querySelector('button').remove();
+        assert(!visible('grok-dock'), 'An expanded dock without its launcher should still be hidden');
+        api.setSettingsPartial({ layoutHideMessageGrok: false });
+        assert(visible('grok-dock') && visible('chat-dock'), 'Turning off dock hiding must restore both windows');
+      } finally {
+        api.state.observer?.disconnect(); api.state.observerCleanup?.(); api.state.viewObserver?.disconnect();
+        fixture.remove(); api.applySettingsSnapshot(previous); await api.state.dbWriteQueue;
+      }
+    });
+
     await check('navigation cleanup preserves Bookmarks and Likes tabs on history pages', async () => {
       const previousUrl = location.href;
       const { layoutEnabled, layoutCleanNavigation } = api.state.settings;
@@ -480,6 +804,109 @@
         api.state.viewObserver?.disconnect();
         host.remove();
         api.applySettingsSnapshot(previous);
+      }
+    });
+    await check('the redesigned attachment carousel becomes a reversible media grid', async () => {
+      const previous = { ...api.state.settings };
+      const card = document.createElement('div');
+      card.style.width = '360px';
+      card.setAttribute('role', 'article');
+      card.setAttribute('data-href', '/grid/status/750902');
+      card.setAttribute('aria-labelledby', 'newgrid-time newgrid-attachments');
+      card.innerHTML = '<article role="none"><a id="newgrid-time" href="/grid/status/750902">Date</a>'
+        + '<div id="newgrid-attachments"><div style="height:0;padding-bottom:90%"><div style="position:absolute">'
+        + '<div class="group/slides"><div><div class="snap-x overflow-x-auto" style="display:flex">'
+        + '<div style="aspect-ratio:.54"><div style="aspect-ratio:.54"><video></video></div></div>'
+        + '</div></div><div data-arrow><button>Next</button></div></div></div></div></div></article>';
+      const list = card.querySelector('.snap-x');
+      const frame = card.querySelector('[style*="padding-bottom"]');
+      const video = card.querySelector('video');
+      const add = (index) => {
+        list.insertAdjacentHTML('beforeend', '<div style="aspect-ratio:.7"><div><a data-engagement-action="media"'
+          + ' href="/grid/status/750902/photo/' + index + '"><img></a></div></div>');
+      };
+      try {
+        for (let index = 2; index <= 5; index++) add(index);
+        document.body.append(card);
+        api.startObserver();
+        api.setSettingsPartial({ restoreMediaGrid: true, mediaDownload: false });
+        const fourth = list.children[3];
+        const badge = 'data-betterx-media-grid-overflow';
+        assert(getComputedStyle(list).display === 'grid' && getComputedStyle(frame).paddingBottom === '0px'
+          && getComputedStyle(card.querySelector('[data-arrow]')).display === 'none', 'The new carousel wrappers must release their horizontal layout');
+        assert(fourth.getAttribute(badge) === '+1' && getComputedStyle(list.children[4]).display === 'none',
+          'The redesigned grid should reuse the fourth tile overflow badge');
+        assert(list.contains(video) && fourth.querySelector('a').pathname.endsWith('/photo/4')
+          && getComputedStyle(fourth, '::after').pointerEvents === 'none', 'Grid styling must preserve native playback and previews');
+        list.children[4].remove();
+        for (let attempt = 0; attempt < 20 && fourth.hasAttribute(badge); attempt++) await sleep(30);
+        assert(!fourth.hasAttribute(badge), 'A removed media item left a stale overflow badge');
+        list.children[3].remove();
+        for (let attempt = 0; attempt < 20 && !list.classList.contains('BetterX-media-grid-count-3'); attempt++) await sleep(30);
+        assert(list.classList.contains('BetterX-media-grid-count-3'), 'The grid did not adopt the new media count');
+        api.setSettingsPartial({ restoreMediaGrid: false });
+        assert(getComputedStyle(list).display === 'flex' && getComputedStyle(frame).paddingBottom !== '0px'
+          && getComputedStyle(card.querySelector('[data-arrow]')).display !== 'none', 'Disabling the grid must restore the original carousel');
+      } finally {
+        api.state.observer?.disconnect(); api.state.observerCleanup?.(); api.state.viewObserver?.disconnect();
+        card.remove(); api.applySettingsSnapshot(previous); await api.state.dbWriteQueue;
+      }
+    });
+    await check('the redesigned focal detail supports author links, media grids and a monochrome download arrow', async () => {
+      const previous = { ...api.state.settings };
+      const previousUrl = location.href;
+      const originalGetValue = window.GM_getValue;
+      const host = document.createElement('section');
+      const url = '/detailfixture/status/751101';
+      const tile = index => '<div style="aspect-ratio:.75"><div><a data-engagement-action="media" href="' + url + '/photo/' + index
+        + '"><img src="https://pbs.twimg.com/media/fixture' + index + '.jpg"></a></div></div>';
+      const carousel = '<div style="height:0;padding-bottom:76%"><div style="position:absolute">'
+        + '<div class="group/slides"><div><div class="snap-x overflow-x-auto" style="display:flex">'
+        + [1,2,3,4].map(tile).join('') + '</div></div><div><button aria-label="下一个媒体">Next</button></div></div></div></div>';
+      host.innerHTML = '<article data-focal><div style="display:flex"><div><div data-post-avatar></div></div>'
+        + '<div style="display:flex"><div><a href="/detailfixture">Detail Author</a></div>'
+        + '<div style="display:flex"><span><button aria-label="解释这个帖子"><svg data-icon="icon-logo-grok"></svg></button></span>'
+        + '<button data-slot="xds-menu-trigger" aria-haspopup="menu" aria-label="更多"><svg><use href="#icon-more-dots-hor"></use></svg></button></div></div></div>'
+        + '<div dir="auto" lang="zh">Detail text</div>' + carousel
+        + '<a data-base-ui-tooltip-trigger aria-current="page" href="' + url + '">12月20日</a>'
+        + '<div role="group"><div data-engagement-action="reply"><button>Reply</button></div><div data-engagement-action="like"><button>Like</button></div></div>'
+        + '<form>' + carousel + '</form></article>'
+        + '<div role="article" data-href="/detailfixture/status/751102" aria-labelledby="detail-reply-author detail-reply-time">'
+        + '<article><div id="detail-reply-author"><a href="/detailfixture">Reply author</a></div><a id="detail-reply-time" href="/detailfixture/status/751102">Date</a>'
+        + '<button data-slot="xds-menu-trigger" aria-haspopup="menu"><svg><use href="#icon-more-dots-hor"></use></svg></button></article></div>';
+      const focal = host.querySelector('[data-focal]');
+      const list = focal.querySelector('.snap-x');
+      const composer = focal.querySelector('form .snap-x');
+      const until = async (predicate, message) => {
+        for (let attempt = 0; attempt < 30 && !predicate(); attempt++) await sleep(30);
+        assert(predicate(), message);
+      };
+      try {
+        document.querySelector('main').append(host);
+        window.history.replaceState(null, '', url);
+        window.GM_getValue = (key, fallback) => key === 'betterx_author_links:detailfixture'
+          ? { links: [{ href: 'https://example.test/', label: 'example.test' }], expiresAt: Date.now() + 60000 }
+          : originalGetValue(key, fallback);
+        api.setSettingsPartial({ authorLinksEnabled: true, restoreMediaGrid: true, mediaDownload: true, hideAds: false });
+        await until(() => focal.querySelector('.BetterX-author-links'), 'The detail author control is missing');
+        assert(host.querySelectorAll('.BetterX-author-links').length === 1, 'The adjacent reply must not receive the focal author control');
+        const control = focal.querySelector('.BetterX-author-links');
+        assert(control.parentElement.contains(focal.querySelector('[aria-label="更多"]')), 'The author control must stay in the native header');
+        assert(getComputedStyle(list).display === 'grid' && !composer.classList.contains('BetterX-redesigned-media-grid'),
+          'Only the real focal media should be rearranged');
+        assert(api.getStatusLink(focal) === location.origin + url && list.querySelectorAll('a').length === 4, 'The focal identity and media links must remain intact');
+        const button = focal.querySelector('.BetterX-dl-btn');
+        const arrow = button?.querySelector('svg.BetterX-download-arrow');
+        assert(arrow && arrow.getAttribute('fill') === 'currentColor' && !button.textContent, 'The idle download must be a monochrome arrow');
+        api.refreshDownloadUi();
+        assert(button.firstElementChild === arrow, 'Refreshing the button must not replace its idle icon');
+        api.setSettingsPartial({ restoreMediaGrid: false, authorLinksEnabled: false });
+        assert(!list.classList.contains('BetterX-redesigned-media-grid') && !focal.querySelector('.BetterX-author-links'),
+          'Turning off the features must restore the native detail');
+      } finally {
+        host.remove(); window.GM_getValue = originalGetValue;
+        window.history.replaceState(null, '', previousUrl);
+        api.applySettingsSnapshot(previous); await api.state.dbWriteQueue;
       }
     });
     await window.__runDownloadSelectionTests(api, check);
@@ -708,6 +1135,81 @@
   } catch (error) {
     results.push({ name: 'browser setup', passed: false, error: String(error.stack || error) });
   }
+
+  window.__prepareNativeGridPreview = (detail) => {
+    const previous = { ...api.state.settings };
+    const savedUrl = location.href, savedState = history.state;
+    const url = '/gridpreview/status/751301';
+    const host = document.createElement('div');
+    host.style.cssText = 'position:fixed;top:24px;left:12px;width:min(360px,calc(100vw - 24px));z-index:2147483647;background:white';
+    if (!detail) {
+      host.setAttribute('role', 'article');
+      host.setAttribute('data-href', url);
+      host.setAttribute('aria-labelledby', 'native-grid-time native-grid-attachments');
+    }
+    // 新版 X 的图片容器与底部标签层是兄弟节点，标签层必须保持自己的尺寸。
+    const tile = index => '<div style="position:relative;overflow:hidden;aspect-ratio:.78">'
+      + '<div style="position:relative;width:100%;height:100%">'
+      + '<div data-slot="xds-context-menu-trigger" style="width:100%;height:100%">'
+      + '<a data-engagement-action="media" href="' + url + '/photo/' + index + '" style="display:block;width:100%;height:100%;cursor:zoom-in">'
+      + '<img style="display:block;width:100%;height:100%;object-fit:cover" src="https://pbs.twimg.com/media/gridfixture' + index + '.jpg"></a></div>'
+      + '<div class="absolute inset-s-3 bottom-3 z-10 flex" style="position:absolute;left:12px;bottom:12px;z-index:10;display:flex;max-width:calc(100% - 24px);align-items:center;gap:4px">'
+      + (index === 2 ? '<button type="button" data-alt>ALT</button>' : '') + '</div></div></div>';
+    host.innerHTML = '<article><a id="native-grid-time" data-base-ui-tooltip-trigger aria-current="page" href="' + url + '">Date</a>'
+      + '<div id="native-grid-attachments"><div style="height:0;padding-bottom:76%"><div style="position:absolute;inset:0">'
+      + '<div class="group/slides"><div><div class="snap-x overflow-x-auto" style="display:flex">'
+      + [1, 2, 3, 4, 5].map(tile).join('') + '</div></div><div><button>Next</button></div></div></div></div></div></article>';
+    const list = host.querySelector('.snap-x');
+    const events = [];
+    // 用原生媒体链接模拟 X 打开图片层，外层点击模拟进入帖子详情。
+    host.addEventListener('click', event => {
+      if (!event.isTrusted) return;
+      const alt = event.target.closest('[data-alt]');
+      if (alt) { events.push('alt'); return; }
+      event.preventDefault();
+      const photo = event.target.closest('a[data-engagement-action="media"]');
+      const target = photo ? photo.pathname : url;
+      events.push(target);
+      history.replaceState(history.state, '', target);
+    });
+    try {
+      history.replaceState(null, '', detail ? url : '/home');
+      document.querySelector('main').append(host);
+      api.setSettingsPartial({ restoreMediaGrid: true, mediaDownload: false, authorLinksEnabled: false, postViewCountsEnabled: false });
+      assert(getComputedStyle(list).display === 'grid', 'The photo carousel must become a grid');
+      const points = [];
+      for (let i = 0; i < 4; i++) {
+        const item = list.children[i];
+        const rect = item.getBoundingClientRect();
+        // 每一格检查上、中、下三处，第四格覆盖 +N 徽标的位置。
+        for (const fraction of [0.18, 0.5, 0.86]) {
+          const x = rect.left + rect.width * (i === 3 ? 0.85 : 0.5);
+          const y = rect.top + rect.height * fraction;
+          const target = document.elementFromPoint(x, y);
+          assert(target?.closest('a[data-engagement-action="media"]') === item.querySelector('a'),
+            'Photo ' + (i + 1) + ' at height ' + fraction + ' is covered by ' + target?.className);
+          assert(getComputedStyle(target).cursor === 'zoom-in', 'The photo must retain the zoom cursor');
+          points.push({ x, y, expected: url + '/photo/' + (i + 1) });
+        }
+      }
+      const alt = host.querySelector('[data-alt]').getBoundingClientRect();
+      points.push({ x: alt.left + alt.width / 2, y: alt.top + alt.height / 2, expected: 'alt' });
+      window.__nativeGridPreview = {
+        takeEvents: () => events.splice(0),
+        cleanup() {
+          host.remove();
+          history.replaceState(savedState, '', savedUrl);
+          api.applySettingsSnapshot(previous);
+        },
+      };
+      return points;
+    } catch (error) {
+      host.remove();
+      history.replaceState(savedState, '', savedUrl);
+      api.applySettingsSnapshot(previous);
+      throw error;
+    }
+  };
   window.__browserResults = results;
   document.querySelector('#results').textContent = JSON.stringify(results, null, 2);
 })();

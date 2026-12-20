@@ -101,6 +101,206 @@
       }
     });
 
+    await check('Whats happening hides both Explore link formats and restores reused cards', async () => {
+      const previous = { ...api.state.settings };
+      const host = document.createElement('div');
+      const newTrends = trends().replace('/explore/tabs/for-you', '/explore/tabs/for_you');
+      host.innerHTML = '<div data-testid="sidebarColumn">' + newTrends
+        + '<div data-other-widget>Ordinary sidebar content</div>'
+        + '</div><div data-testid="primaryColumn">' + newTrends
+        + '</div><article>' + newTrends + '</article>';
+      document.body.append(host);
+      const sidebar = host.querySelector('[data-testid="sidebarColumn"]');
+      const card = sidebar.querySelector('[data-widget="trends"]');
+      const mainCard = host.querySelector('[data-testid="primaryColumn"] [data-widget="trends"]');
+      const postCard = host.querySelector('article [data-widget="trends"]');
+      const other = host.querySelector('[data-other-widget]');
+      try {
+        api.setSettingsPartial({ hideWhatsHappening: true, hideWhoToFollow: false, hideAds: false, layoutEnabled: false });
+        assert(!visible(card), 'The new /explore/tabs/for_you link was missed on initial scan');
+        assert([mainCard, postCard, other, sidebar].every(visible), 'Unrelated trends or sidebar content were hidden');
+        api.startObserver();
+        const link = card.querySelector('a');
+        for (const path of ['/explore/tabs/for-you?from=sidebar', '/explore/tabs/for_you?from=sidebar',
+          '/explore/tabs/for_you_other']) {
+          link.setAttribute('href', path);
+          await sleep(150);
+          assert(visible(card) === path.endsWith('_other'), 'The reused card did not follow its updated Explore link: ' + path);
+        }
+        const inserted = document.createElement('div');
+        inserted.innerHTML = newTrends.replace('/explore/tabs/for_you', '/explore/tabs/for_you?from=sidebar');
+        const newCard = inserted.firstElementChild;
+        sidebar.append(newCard);
+        await sleep(150);
+        assert(!visible(newCard), 'A dynamically inserted card with the new link was missed');
+
+        api.setSettingsPartial({ hideWhatsHappening: false });
+        assert(visible(newCard) && visible(card), 'Disabling the setting must restore the cards');
+      } finally {
+        api.state.observer?.disconnect(); api.state.observerCleanup?.(); api.state.viewObserver?.disconnect();
+        host.remove(); api.applySettingsSnapshot(previous); await api.state.dbWriteQueue;
+      }
+    });
+
+    await check('redesigned sidebar cards and timeline labels follow their independent switches', async () => {
+      const previous = { ...api.state.settings };
+      const host = document.createElement('div');
+      const promotedPath = 'https://x.com/search?q=fixture&src=promoted_trend_click&vertical=trends';
+      const organicPath = 'https://x.com/search?q=fixture&src=trend_click&vertical=trends';
+      const trend = (key, path, icon) => '<div data-fixture="' + key + '" role="link" data-href="' + path + '">'
+        + '<a href="/search">Topic</a><svg data-icon="' + icon + '"></svg></div>';
+      host.innerHTML = '<aside data-fixture="sidebar"><section data-fixture="premium"><h2>订阅 Premium</h2>'
+        + '<a href="/i/premium_sign_up">订阅</a></section>'
+        + '<section data-fixture="trends"><h2>有什么新鲜事</h2><div><section aria-labelledby="fixture-trends-heading">'
+        + '<h2 id="fixture-trends-heading">当前趋势</h2><ul><li><div>'
+        + trend('promoted', promotedPath, 'icon-promoted-square-fill') + trend('organic', organicPath, '')
+        + '</div></li></ul></section></div><a href="/explore">显示更多</a></section>'
+        + '<section data-fixture="nfl" aria-labelledby="fixture-nfl-heading"><h2 id="fixture-nfl-heading">NFL</h2>'
+        + '<ul><li><a href="/i/nfl/game/123">Game</a></li></ul><a href="/i/nfl/games">显示更多</a></section>'
+        + '<section data-fixture="follow"><h2>推荐关注</h2><div data-who-to-follow>Example</div>'
+        + '<a href="/i/connect_people">显示更多</a></section><div data-fixture="other">Other content</div></aside>'
+        + '<main><ul><li data-index="1" data-fixture="ad-row"><div role="article" data-href="/sponsor/status/750301" aria-labelledby="fixture-promoted">'
+        + '<article role="none"><a id="fixture-promoted" href="/sponsor">广告</a><div lang="zh" dir="auto">Body</div></article></div></li>'
+        + '<li><div data-fixture="repost" role="article" data-href="/author/status/750302" aria-labelledby="fixture-social">'
+        + '<article role="none"><div id="fixture-social"><svg data-icon="icon-repost-fill"></svg><a href="/author">A repost</a></div>'
+        + '<article role="none"><p>Text</p></article></article></div></li>'
+        + '<li><div data-fixture="normal-post" role="article" data-href="/author/status/750303" aria-labelledby="fixture-pinned">'
+        + '<article role="none"><div id="fixture-pinned"><svg data-icon="icon-pin-fill"></svg>置顶</div>'
+        + '<div dir="auto" lang="zh"><a href="/author">广告</a></div></article></div></li></ul></main>';
+      const get = key => host.querySelector('[data-fixture="' + key + '"]');
+      try {
+        api.setSettingsPartial({
+          hideWhatsHappening: false, hideNfl: false, hideWhoToFollow: false,
+          hideAds: false, hideReposts: false, layoutEnabled: false,
+        });
+        document.body.append(host);
+        api.startObserver();
+        api.setSettingsPartial({ hideAds: true });
+        assert(!visible(get('premium')) && !visible(get('promoted')) && get('ad-row').getBoundingClientRect().height === 1,
+          'Redesigned feed ads, promoted trends and Premium offers should be hidden');
+        assert(['sidebar', 'trends', 'organic', 'nfl', 'follow', 'other', 'normal-post', 'repost'].every(key => visible(get(key))),
+          'A shared trend row or unrelated card was hidden with ads');
+        get('promoted').setAttribute('data-href', organicPath);
+        await sleep(150);
+        assert(visible(get('promoted')), 'A trend row reused for organic content must reappear');
+        get('promoted').setAttribute('data-href', promotedPath);
+        await sleep(150);
+        assert(!visible(get('promoted')) && visible(get('organic')), 'A late promoted trend must be filtered in isolation');
+        get('ad-row').querySelector('a').remove();
+        await sleep(170);
+        assert(get('ad-row').getBoundingClientRect().height > 1, 'A recycled virtual row must lose its ad mark');
+
+        api.setSettingsPartial({ hideWhatsHappening: true, hideWhoToFollow: true, hideNfl: true, hideReposts: true });
+        assert(['trends', 'nfl', 'follow', 'repost'].every(key => !visible(get(key))), 'The redesigned controls must hide their own targets');
+        assert(['sidebar', 'other', 'normal-post'].every(key => visible(get(key))), 'The sidebar shell or a pinned post was hidden');
+
+        const followList = get('follow').querySelector('[data-who-to-follow]');
+        followList.removeAttribute('data-who-to-follow');
+        await sleep(150);
+        assert(visible(get('follow')), 'A reused recommendation card retained its hide marker');
+        followList.setAttribute('data-who-to-follow', '');
+        await sleep(150);
+        assert(!visible(get('follow')), 'A dynamically added recommendation marker was missed');
+
+        api.setSettingsPartial({ hideWhatsHappening: false, hideNfl: false, hideWhoToFollow: false, hideAds: false, hideReposts: false });
+        assert(['trends', 'nfl', 'follow', 'premium', 'promoted', 'repost'].every(key => visible(get(key))),
+          'Switching off filtering must restore the redesigned elements');
+      } finally {
+        api.state.observer?.disconnect(); api.state.observerCleanup?.(); api.state.viewObserver?.disconnect();
+        host.remove(); api.applySettingsSnapshot(previous); await api.state.dbWriteQueue;
+      }
+    });
+
+    await check('a collapsed ad remains measurable for absolutely positioned timeline rows', async () => {
+      const previous = { ...api.state.settings };
+      const host = document.createElement('main');
+      host.innerHTML = '<ul style="position:relative;height:700px">'
+        + '<li data-index="47" style="position:absolute;top:0;transform:translateY(100px);width:100%">'
+        + '<div role="article" data-href="/sponsor/status/750901" aria-labelledby="virtual-ad-promoted">'
+        + '<article role="none" style="height:260px"><a id="virtual-ad-promoted" href="/sponsor">广告</a></article></div></li>'
+        + '<li data-index="48" style="position:absolute;top:0;transform:translateY(360px);width:100%">Next post</li></ul>';
+      const [ad, next] = host.querySelectorAll('li');
+      // 模拟忽略高度为零的虚拟列表。只有读到正数时才更新后续定位。
+      const observer = new ResizeObserver(() => {
+        const height = ad.getBoundingClientRect().height;
+        if (height > 0) next.style.transform = 'translateY(' + (100 + height) + 'px)';
+      });
+      const gap = () => next.getBoundingClientRect().top - ad.getBoundingClientRect().bottom;
+      try {
+        api.setSettingsPartial({ hideAds: false });
+        document.body.append(host);
+        observer.observe(ad);
+        assert(gap() === 0, 'Fixture rows must meet before filtering');
+        api.setSettingsPartial({ hideAds: true });
+        for (let i = 0; i < 20 && gap() !== 0; i++) await sleep(30);
+        assert(gap() === 0 && ad.getBoundingClientRect().height === 1 && getComputedStyle(ad).opacity === '0',
+          'The list must be able to remeasure the hidden ad row and close its gap');
+        api.setSettingsPartial({ hideAds: false });
+        for (let i = 0; i < 20 && gap() !== 0; i++) await sleep(30);
+        assert(gap() === 0 && ad.getBoundingClientRect().height === 260, 'Removing the filter must restore the row and its spacing');
+      } finally {
+        observer.disconnect(); host.remove(); api.applySettingsSnapshot(previous); await api.state.dbWriteQueue;
+      }
+    });
+
+    await check('cached absolute timeline offsets close ad gaps and yield to native remeasurement', async () => {
+      const previous = { ...api.state.settings };
+      const host = document.createElement('main');
+      const row = (index, top, height, content) => `<li data-index="${index}" style="position:absolute;top:0;transform:translateY(${top}px);width:100%"><div style="height:${height}px">${content}</div></li>`;
+      const adCard = id => `<article role="none"><span>广告</span><div>${id}</div></article>`;
+      host.innerHTML = '<ul style="position:relative;height:740px">'
+        + row(47, 100, 260, adCard('first')) + row(48, 360, 100, 'First ordinary post')
+        + row(49, 460, 180, adCard('second')) + row(50, 640, 100, 'Second ordinary post') + '</ul>';
+      const list = host.querySelector('ul');
+      const [ad, first, secondAd, second] = list.children;
+      const savedScroll = window.scrollY;
+      host.style.paddingBottom = '1500px';
+      const gap = (before, after) => after.getBoundingClientRect().top - before.getBoundingClientRect().bottom;
+      const waitFor = async predicate => {
+        for (let i = 0; i < 30 && !predicate(); i++) await sleep(30);
+        assert(predicate(), 'Virtual row offsets did not settle');
+      };
+      try {
+        api.setSettingsPartial({ hideAds: false });
+        document.body.append(host);
+        api.setSettingsPartial({ hideAds: true });
+        await waitFor(() => gap(ad, first) === 0 && gap(first, secondAd) === 0 && gap(secondAd, second) === 0);
+        assert(first.style.transform === 'translateY(360px)' && second.style.transform === 'translateY(640px)',
+          'Native offsets must remain intact even when cached heights are stale');
+        assert(list.getBoundingClientRect().height === 302, 'The last visible row should not leave an additional gap at the end');
+        assert(ad.firstElementChild.getBoundingClientRect().height === 1, 'The inner measurement target must also shrink');
+
+        first.style.transform = 'translateY(101px)';
+        secondAd.style.transform = 'translateY(201px)';
+        second.style.transform = 'translateY(202px)';
+        list.style.height = '302px';
+        await waitFor(() => !list.querySelector('.BetterX-ad-row-shifted') && gap(ad, first) === 0 && gap(secondAd, second) === 0);
+
+        first.style.transform = 'translateY(360px)';
+        secondAd.style.transform = 'translateY(460px)';
+        second.style.transform = 'translateY(640px)';
+        list.style.height = '740px';
+        await waitFor(() => gap(ad, first) === 0 && gap(secondAd, second) === 0);
+        window.scrollTo(0, window.scrollY + first.getBoundingClientRect().top + 20);
+        const anchorTop = first.getBoundingClientRect().top;
+        assert(Math.abs(anchorTop + 20) <= 1, 'The ordinary row must intersect the top of the viewport');
+        ad.remove();
+        await waitFor(() => !first.classList.contains('BetterX-ad-row-shifted'));
+        assert(Math.abs(first.getBoundingClientRect().top - anchorTop) <= 1, 'Recycling an earlier ad must preserve the visible post');
+        list.prepend(ad);
+        api.scanArticles(host);
+        await waitFor(() => gap(ad, first) === 0 && gap(secondAd, second) === 0);
+        assert(Math.abs(first.getBoundingClientRect().top - anchorTop) <= 1, 'Remounting an earlier ad must preserve the visible post');
+        api.setSettingsPartial({ hideAds: false });
+        assert(!list.querySelector('.BetterX-ad-row-shifted') && list.getBoundingClientRect().height === 740,
+          'Turning ads back on must remove all virtual offset compensation');
+        assert(ad.getBoundingClientRect().height === 260 && gap(ad, first) === 0 && gap(secondAd, second) === 0,
+          'The original ads and native row positions must be restored');
+      } finally {
+        host.remove(); window.scrollTo(0, savedScroll); api.applySettingsSnapshot(previous); await api.state.dbWriteQueue;
+      }
+    });
+
     await check('ad fallback preserves ordinary cards and restores a reused timeline row', async () => {
       const previous = { ...api.state.settings };
       const host = document.createElement('main');
@@ -114,7 +314,7 @@
         + '<li data-index="3" id="ad-fixture-trend"><a href="https://x.com/search?q=topic&amp;src=promoted_trend_click">Promoted trend</a></li>'
         + '<li data-index="4" id="ad-fixture-organic-trend"><a href="https://x.com/search?q=topic&amp;src=promoted_trend_click_archive">Ordinary trend</a></li>'
         + '</ul></div>';
-      const hasHeight = (id) => host.querySelector('#' + id).getBoundingClientRect().height > 0;
+      const hasHeight = (id) => host.querySelector('#' + id).getBoundingClientRect().height > 1;
       try {
         api.applySettingsSnapshot({ ...previous, hideAds: true, hideAdultSpam: false });
         api.startObserver();

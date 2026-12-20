@@ -279,6 +279,127 @@
       }finally{clearJobs(api);io.restore();outer.remove();}
     });
 
+    // 新版时间线和书签的引用卡片只有外框提供 data-href，内层不一定有时间链接。
+    const embed = (parent, id, body) => {
+      const frame = document.createElement('div');
+      frame.dataset.slot = 'embedded-tweet-frame';
+      frame.setAttribute('role', 'link');
+      frame.dataset.href = '/quoted/status/' + id;
+      frame.innerHTML = '<a aria-hidden="true" href="' + frame.dataset.href + '"></a><article>' + body + '</article>';
+      parent.prepend(frame);
+      return frame.querySelector('article');
+    };
+    const assertSingleDownload = post => {
+      const buttons = post.querySelectorAll('.BetterX-dl-btn');
+      assert(buttons.length === 1 && buttons[0].closest('article') === post
+        && buttons[0].closest('[role="group"]') === post.querySelector(':scope > [role="group"]'),
+        'Only the outer post action bar should host the download button');
+      return buttons[0];
+    };
+    await check('timeline quotes share a single download, deduplicate across layers and allow touch selection', async () => {
+      configure(api);
+      const main = makePost(api, '781001', [photo('outerPhoto')]);
+      const quote = embed(main, '781002', '<a data-engagement-action="media" href="/quoted/status/781002/photo/1">'
+        + '<img src="https://pbs.twimg.com/media/innerPhoto?format=png&name=small"></a>'
+        + '<span class="BetterX-download-controls floating"><button class="BetterX-dl-btn"></button></span>');
+      const deep = embed(quote, '781003', '<video preload="none" src="blob:https://x.com/placeholder"></video>');
+      const bottom = embed(deep, '781004', '<video poster="https://pbs.twimg.com/tweet_video_thumb/innerGif.jpg"></video>');
+      const lookups = [];
+      const io = transport(api, async id => {
+        lookups.push(id);
+        if (id !== '781003') return false;
+        api.registerMedia(id, [video('deepVideo')]);
+        return true;
+      });
+      try {
+        api.registerMedia('781004', [video('innerGif', true), photo('outerPhoto')]);
+        for (const scope of [main, bottom, quote, deep, main]) api.injectDownloadButtons(scope, false);
+        const button = assertSingleDownload(main);
+        assert(!lookups.length && !io.requests.length, 'Rendering a quote triggered network work');
+        point(button, 'pointerdown', { pointerType:'touch' });
+        await sleep(560);
+        point(button, 'pointerup', { pointerType:'touch' });
+        click(button);
+        const inputs = [...picker().querySelectorAll('input')];
+        assert(inputs.length === 4 && !io.requests.length, 'A hold must show four distinct media before download');
+        assert(lookups.join() === '781003', 'The video lookup must use the deep quote ID');
+        const previews = [...picker().querySelectorAll('img')].map(img => img.src);
+        assert(previews.length === 4 && previews[0].includes('outerPhoto') && previews[1].includes('innerPhoto')
+          && previews[2].includes('deepVideo') && previews[3].includes('innerGif'), 'Quote previews must follow source order');
+        inputs[0].click();
+        inputs[3].click();
+        picker().querySelector('[data-media-confirm]').click();
+        const chosen = await waitForJob(api, '781001');
+        assert(chosen.status === 'done' && io.requests.length === 2 && io.requests.some(url => url.includes('innerPhoto'))
+          && io.requests.some(url => url.includes('deepVideo')), 'The selection did not isolate the two quoted items');
+        assert(io.saved[0].name === 'picker_781001.zip', 'The combined download must belong to the outer post');
+        clearJobs(api);
+        io.requests.length = 0;
+        io.saved.length = 0;
+        click(button);
+        const job = await waitForJob(api, '781001');
+        assert(job.status === 'done' && job.items.length === 4 && new Set(io.requests).size === 4,
+          'Short click must collect all four media exactly once');
+        assert((await zipEntryNames(io.saved[0].blob)).length === 4 && lookups.length === 1,
+          'ZIP must include every layer and reuse the registered video');
+      } finally {
+        api.closeDownloadMediaPicker(); clearJobs(api); io.restore(); main.remove();
+      }
+    });
+
+    await check('bookmarks with only embedded media refresh on late data, removal and row reuse', async () => {
+      configure(api);
+      const previousUrl = location.href;
+      const previousState = history.state;
+      history.replaceState(null, '', '/i/history');
+      const outer = makePost(api, '782001', []);
+      const middle = embed(outer, '782002', '<div lang="zh">Text only</div>');
+      const inner = embed(middle, '782003', '');
+      const io = transport(api);
+      try {
+        api.injectDownloadButtons(outer);
+        assert(!outer.querySelector('.BetterX-dl-btn'), 'A text-only quote must not add a control');
+        api.registerMedia('782003', [photo('lateDeepPhoto')]);
+        const button = assertSingleDownload(outer);
+        click(button);
+        assert((await waitForJob(api, '782001')).status === 'done' && io.requests.length === 1
+          && io.requests[0].includes('lateDeepPhoto'), 'Late quote media must download from the parent');
+        clearJobs(api);
+        api.startObserver();
+        inner.parentElement.remove();
+        await sleep(250);
+        assert(!outer.querySelector('.BetterX-dl-btn'), 'Removing the last quoted media left a stray button');
+        const replacement = embed(middle, '782004', '<img src="https://pbs.twimg.com/media/newQuote.jpg">');
+        await sleep(250);
+        assertSingleDownload(outer);
+        replacement.parentElement.dataset.href = '/other/status/782005';
+        replacement.replaceChildren();
+        await sleep(250);
+        assert(!outer.querySelector('.BetterX-dl-btn'), 'The recycled frame retained stale media');
+      } finally {
+        api.state.observer?.disconnect(); api.state.observerCleanup?.(); api.state.viewObserver?.disconnect();
+        clearJobs(api); io.restore(); outer.remove(); history.replaceState(previousState, '', previousUrl);
+      }
+    });
+
+    await check('changing a quoted post during a pending lookup cancels the original request', async () => {
+      configure(api);
+      const outer = makePost(api, '783001', [photo('initial')]);
+      const quote = embed(outer, '783002', '<video preload="none" src="blob:https://x.com/lookup"></video>');
+      let complete;
+      const io = transport(api, () => new Promise(resolve => { complete = resolve; }));
+      try {
+        api.injectDownloadButtons(quote);
+        const pending = api.handleDownloadClick(outer, {}, '783001', { selectMedia:true });
+        assertSingleDownload(outer);
+        quote.parentElement.dataset.href = '/replacement/status/783003';
+        complete(true);
+        await pending;
+        assert(!picker() && !io.requests.length && !api.pendingDownloadStarts.size && !api.pendingDownloadSelections.size,
+          'The previous quote lookup contaminated a recycled card');
+      } finally { api.closeDownloadMediaPicker(); clearJobs(api); io.restore(); outer.remove(); }
+    });
+
     await check('download controls keep one working button after row and child replacements',async()=>{
       configure(api);
       const article=makePost(api,'420003',[photo('clonedRow')]);
@@ -287,9 +408,9 @@
       const button=control.querySelector('.BetterX-dl-btn');
       const icon=button.firstChild;
       try{
-        assert(icon?.nodeType===Node.TEXT_NODE && icon.textContent==='⬇' && button.getAttribute('aria-label'),
+        assert(icon?.matches?.('svg.BetterX-download-arrow') && icon.getAttribute('fill')==='currentColor' && button.getAttribute('aria-label'),
           'The idle download button needs the original arrow and an accessible name');
-        assert(api.state.downloadPillEl.querySelector('.BetterX-download-pill-icon')?.textContent==='⬇',
+        assert(api.state.downloadPillEl.querySelector('.BetterX-download-pill-icon > svg.BetterX-download-arrow'),
           'The download task indicator should use the original arrow');
         row.prepend(control.cloneNode(true));
         api.injectDownloadButtons(article);
@@ -494,6 +615,73 @@
       }
     });
 
+    await check('mobile engagement counters and grouped icons fit the post and reserve height for active downloads', async () => {
+      configure(api);
+      const post = makePost(api, '420091', [photo('compactActions')]);
+      const row = post.querySelector('[role="group"]');
+      const column = document.createElement('div');
+      row.classList.add('h-5');
+      column.style.containerType = 'inline-size';
+      column.style.paddingBlock = '12px';
+      row.before(column);
+      column.append(row);
+      row.style.cssText = 'display:flex;align-items:center;height:20px;min-height:20px;width:calc(100% + 16px);margin-inline:-8px';
+      const next = document.createElement('div');
+      next.textContent = 'Next post';
+      column.after(next);
+      const icon = '<svg width="18.75" height="18.75" aria-hidden="true"></svg>';
+      const button = (attributes, count = '') => {
+        const text = count ? '<span class="tabular-nums" style="font-size:13px;padding-inline-start:4px">' + count + '</span>' : '';
+        const sizing = count ? 'padding-inline:10px' : 'width:36px';
+        return '<button style="display:flex;padding:0;border:none" ' + attributes + '><span class="x-engagement-pill h-9" '
+          + 'style="display:flex;align-items:center;height:36px;' + sizing + '">' + icon + text + '</span></button>';
+      };
+      const action = (name, count) => '<div data-engagement-action="' + name + '">' + button('', count) + '</div>';
+      row.insertAdjacentHTML('afterbegin', action('reply', '337') + action('retweet', '1128') + action('like', '3255')
+        + '<div style="display:flex;flex-shrink:0">' + button('aria-label="解释这个帖子"')
+        + '<div><span data-engagement-action="bookmark">' + button('aria-label="书签"') + '</span></div>'
+        + button('data-engagement-action="share"') + '</div>');
+      row.__reactFiber$views = { memoizedProps: { tweet: { id_str: '420091', views: { count: '1280000' } } } };
+      const verify = (width, expectedActions, singleLine) => {
+        column.style.width = width + 'px';
+        const bounds = row.getBoundingClientRect();
+        const actions = [...row.querySelectorAll('button, .BetterX-post-view-count')].filter(node => !node.hidden);
+        const boxes = actions.map(node => node.getBoundingClientRect());
+        assert(boxes.length === expectedActions, 'Unexpected mobile action count: ' + boxes.length);
+        assert(boxes.every(box => box.width >= 24 && box.left >= bounds.left - 1
+          && box.right <= bounds.right + 1 && box.top >= bounds.top - 1 && box.bottom <= next.getBoundingClientRect().top + 1),
+          'An action overflows the mobile toolbar or the next post at ' + width + 'px');
+        if (singleLine) assert(bounds.height <= 37 && column.offsetHeight === 44,
+          'Idle actions should fit the original single-line height at ' + width + 'px');
+        for (let i = 0; i < boxes.length; i++) {
+          const box = boxes[i];
+          assert(boxes.slice(i + 1).every(other => other.top >= box.bottom || other.bottom <= box.top
+            || other.left >= box.right - 0.5 || other.right <= box.left + 0.5), 'Mobile touch targets overlap');
+        }
+        return bounds.height;
+      };
+      try {
+        api.setSettingsPartial({ postViewCountsEnabled: true });
+        api.scanArticles(post);
+        verify(295, 8, true);
+        verify(310, 8, true);
+        api.downloadJobs.set('420091', {
+          id: '420091', statusId: '420091', status: 'downloading', items: [{}],
+          itemProgress: [{ loaded: 42, total: 100, totalKnown: true, status: 'downloading' }], createdAt: Date.now(),
+        });
+        api.refreshDownloadUi();
+        assert(!row.querySelector('.BetterX-dl-cancel').hidden && verify(240, 9, false) >= 68,
+          'Wrapped progress and cancel controls need their own space');
+        clearJobs(api);
+        row.querySelector('[aria-label="解释这个帖子"]').remove();
+        verify(295, 7, true);
+      } finally {
+        clearJobs(api);
+        post.remove();
+        api.setSettingsPartial({ postViewCountsEnabled: false });
+      }
+    });
+
     await check('inline quote players recover blob videos with generic covers without borrowing unrelated media', async () => {
       configure(api);
       api.setSettingsPartial({ downloadZip: false });
@@ -668,7 +856,15 @@
 
     window.__prepareNativeDownloadTest = mobile => {
       configure(api);api.setSettingsPartial({silentDownload:false});api.togglePanel(false);api.repositionBadge();
-      const id=mobile?'410007':'410006',io=transport(api),article=makePost(api,id,mixed());
+      const id=mobile?'410007':'410006',io=transport(api),article=makePost(api,id,mobile ? [photo('pickA')] : mixed());
+      if (mobile) {
+        const quote = embed(article, '410071', '<a href="/quoted/status/410071/photo/1"><img src="https://pbs.twimg.com/media/pickB.jpg"></a>');
+        const nested = embed(quote, '410072', '');
+        nested.parentElement.removeAttribute('data-href');
+        api.registerMedia('410072', [video('pickGif', true), video('pickVideo')]);
+        api.injectDownloadButtons(nested, false);
+        assertSingleDownload(article);
+      }
       article.style.cssText='position:fixed;top:20px;left:14px;width:350px;z-index:1000;background:#808080;padding:10px';
       article.querySelectorAll('img,video').forEach(element=>element.style.display='none');
       const button=article.querySelector('.BetterX-dl-btn'),rect=button.getBoundingClientRect();
@@ -682,7 +878,8 @@
         checkMobileLayout(){
           const modal=picker(),rect=modal.querySelector('[role="dialog"]').getBoundingClientRect();
           const columns=getComputedStyle(modal.querySelector('.BetterX-media-picker-grid')).gridTemplateColumns.split(' ').length;
-          return columns===2 && rect.left>=0 && rect.right<=document.documentElement.clientWidth && rect.bottom<=visualViewport.height && io.requests.length===0;
+          return columns===2 && modal.querySelectorAll('input').length===4 && rect.left>=0
+            && rect.right<=document.documentElement.clientWidth && rect.bottom<=visualViewport.height && io.requests.length===0;
         },
         async verify(expected){const job=await waitForJob(api,id);return job.status==='done'&&job.items.length===expected&&io.requests.length===expected&&io.saved.length===1;},
         cleanup(){eventTypes.forEach(type=>document.removeEventListener(type,log,true));api.closeDownloadMediaPicker();clearJobs(api);io.restore();article.remove();},

@@ -151,7 +151,7 @@
     { key: 'list', label: '列表页' },
   ];
 
-  const PROFILE_DEFAULT_VIEW_OPTIONS = ['posts', 'all', 'highlights', 'video', 'photo'];
+  const PROFILE_DEFAULT_VIEW_OPTIONS = ['posts', 'all', 'highlights', 'video', 'photo', 'live'];
   const PROFILE_POST_SORT_OPTIONS = ['recent', 'popular'];
   const POST_SHOW_MORE_LABELS = new Set([
     '显示更多', '顯示更多', 'Show more', 'さらに表示', '더 보기',
@@ -196,7 +196,7 @@
     pageSize: setting(60, ['int', 20, 200]), badgePos: setting(null, ['badgePos'], null, ['badge']),
     panelWidth: setting(520, ['int', 420, 1200], null, ['panelWidth']),
     hideAds: bool(false, bind('hideAdsEl', '#BetterX-hideads'), ['ads']),
-    hideNfl: bool(false, bind('hideNflEl', '#BetterX-hide-nfl'), ['nfl']),
+    hideNfl: bool(false, bind('hideNflEl', '#BetterX-hide-nfl'), ['nfl', 'dismissWidgets']),
     hideReposts: bool(false, bind('hideRepostsEl', '#BetterX-hide-reposts'), ['reposts']),
     hideWhatsHappening: bool(false, bind('hideWhatsHappeningEl', '#BetterX-hide-whatsnew'), ['dismissWidgets']),
     hideWhoToFollow: bool(false, bind('hideWhoToFollowEl', '#BetterX-hide-who-to-follow'), ['dismissWidgets']),

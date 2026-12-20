@@ -103,6 +103,7 @@ Have you run into any of these annoyances while browsing X?
 | Simplified and wide layout | Adjust under *Settings → Simplified and wide layout* |
 | Downloads | Manage quiet mode, *GIF content download format*, ZIP, and naming rules under *Settings → Downloads* |
 | Select media | Hold a post's download button for about half a second, or Shift+click, then choose items and press *Download selected* |
+| Quoted posts | In timelines and bookmarks, use the outer post’s download button to save or select media across nested quotes. Duplicate media are included once. |
 | Post screenshot | Open the post's top-right *More (⋯) → Save post screenshot* to save a PNG |
 | Profile enhancements | Set the default tab, post sorting, and long-post expansion under *Settings → Common features* |
 | Hide features | Manage ads, NFL, reposts, What’s happening, Who to follow, and Money under *Settings → Hide features* |

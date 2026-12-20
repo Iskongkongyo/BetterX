@@ -912,12 +912,16 @@
     downloadUiRaf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(run) : setTimeout(run, 16);
   }
 
+  const DOWNLOAD_ARROW_ICON = '<svg class="BetterX-download-arrow" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M9 3h6v10h5l-8 8-8-8h5z"/></svg>';
+
   function renderDownloadButtonContent(button, label, downloadedBefore) {
-    const renderKey = downloadedBefore ? 'downloaded' : `text:${label}`;
+    const renderKey = downloadedBefore ? 'downloaded' : label === '⬇' ? 'arrow' : `text:${label}`;
     if (button.dataset.renderKey === renderKey) return;
     // 按下与松开之间替换 SVG 会让浏览器丢掉这次 click；进度刷新只更新变化的内容。
     if (downloadedBefore) {
       button.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 3h2v9.17l3.59-3.59L18 10l-6 6-6-6 1.41-1.42L11 12.17V3zM4 14v4a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-4h-2v4a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1v-4z"/></svg>';
+    } else if (label === '⬇') {
+      button.innerHTML = DOWNLOAD_ARROW_ICON;
     } else {
       button.textContent = label;
     }
@@ -1349,6 +1353,69 @@
     }, previous.statusId, previous.postText, previous.postDate);
   }
 
+  // 新版引用帖的永久链接常在 article 外的 data-href 上。只沿引用框向上合并，
+  // 不跨越长文里的独立帖子、转帖外壳或相邻时间线行。
+  function getDownloadQuoteFrame(article) {
+    const frame = article.parentElement?.closest(EMBEDDED_POST_FRAME);
+    if (!frame || frame.matches('article')) return null;
+    const parent = frame.closest('article');
+    if (!parent || parent !== article.parentElement.closest('article')) return null;
+    const longform = frame.closest('[data-testid="twitterArticleReadView"]');
+    return longform && parent.contains(longform) ? null : frame;
+  }
+
+  function getDownloadRoot(article) {
+    let frame;
+    while ((frame = getDownloadQuoteFrame(article))) article = frame.closest('article');
+    return article;
+  }
+
+  function getDownloadFrameId(frame) {
+    const href = frame.getAttribute('data-href') || frame.querySelector(':scope > a[aria-hidden="true"][href*="/status/"]')?.getAttribute('href');
+    if (!href) return '';
+    const url = href.startsWith('/') && !href.startsWith('//') ? href : safeHttpsUrl(href, ['x.com', 'twitter.com']);
+    return extractStatusIdFromUrl(url) || '';
+  }
+
+  function getDownloadSources(article, id) {
+    const sources = [{ article, id }];
+    const owners = new Set([article]);
+    for (const nested of article.querySelectorAll?.('article') || []) {
+      const frame = getDownloadQuoteFrame(nested);
+      if (!frame || !owners.has(frame.closest('article')) || isDownloadExcludedArticle(nested)) continue;
+      const frameId = getDownloadFrameId(frame);
+      const linkedId = getDownloadPostIdentity(nested).id;
+      // 复用时外框和内层的媒体链接可能分两批更新，不能混用不同帖子的资源。
+      if (frameId && linkedId && frameId !== linkedId) {
+        trackDownloadArticleAwaitingMedia(nested);
+        continue;
+      }
+      owners.add(nested);
+      sources.push({ article: nested, id: frameId || linkedId || '' });
+    }
+    return sources;
+  }
+
+  function downloadSourcesStillMatch(sources) {
+    const root = sources[0].article;
+    const current = getDownloadSources(root, getDownloadPostIdentity(root).id);
+    return current.length === sources.length && current.every((source, index) =>
+      source.article === sources[index].article && source.id === sources[index].id);
+  }
+
+  function collectThreadDownloadItems(sources) {
+    if (sources.length === 1) return collectDownloadItems(sources[0].article, sources[0].id);
+    const items = new Map();
+    for (const source of sources) {
+      for (const item of collectDownloadItems(source.article, source.id)) {
+        const path = item.mediaType === 'image' ? photoKey(item.url) : videoAssetKey(item.url);
+        const key = item.mediaType === 'image' ? 'photo:' + path : 'video:' + (videoVariantRegistry.get(path) || path);
+        if (!items.has(key)) items.set(key, item);
+      }
+    }
+    return [...items.values()];
+  }
+
   async function handleDownloadClick(article, author, statusId, options) {
     const id = String(statusId || '');
     const selectMedia = options?.selectMedia === true;
@@ -1362,27 +1429,35 @@
     try {
       const postText = extractText(article);
       const postDate = getDownloadPostIdentity(article).date;
-      let items = collectDownloadItems(article, statusId);
-      if (needsOnDemandVideoLookup(article, statusId)) {
+      const sources = getDownloadSources(article, id);
+      let items = collectThreadDownloadItems(sources);
+      const lookups = sources.filter(source => source.id && needsOnDemandVideoLookup(source.article, source.id));
+      if (lookups.length) {
         pendingDownloadStarts.add(id);
         scheduleDownloadUiRefresh();
         showToast('正在获取视频地址…');
         try {
-          const quoteCard = findInlineQuoteVideoCard(article);
-          const lookupQuote = Boolean(quoteCard && !resolveInlineQuoteVideo(article, id, quoteCard));
-          await requestTweetDetailMedia(statusId, lookupQuote);
-          // X 可能在查询期间复用文章节点；不能把新帖的 DOM 媒体放进旧帖任务。
-          if (getDownloadPostIdentity(article).id !== id || state.settings.mediaDownload === false) return;
-          if (lookupQuote && findInlineQuoteVideoCard(article) === quoteCard) {
-            const quoteId = getInlineQuoteVideoId(article, id, quoteCard);
-            if (quoteId && !hasRegisteredDownloadVideo(quoteId) && !resolveInlineQuoteVideo(article, id, quoteCard)) {
-              await requestTweetDetailMedia(quoteId);
-              if (getDownloadPostIdentity(article).id !== id) return;
+          const queried = new Set();
+          for (const { article: post, id: postId } of lookups) {
+            if (queried.has(postId) || !needsOnDemandVideoLookup(post, postId)) continue;
+            const quoteCard = findInlineQuoteVideoCard(post);
+            const lookupQuote = Boolean(quoteCard && !resolveInlineQuoteVideo(post, postId, quoteCard));
+            queried.add(postId);
+            await requestTweetDetailMedia(postId, lookupQuote);
+            if (!downloadSourcesStillMatch(sources) || !state.settings.mediaDownload) return;
+            if (lookupQuote && findInlineQuoteVideoCard(post) === quoteCard) {
+              const quoteId = getInlineQuoteVideoId(post, postId, quoteCard);
+              if (quoteId && !queried.has(quoteId) && !hasRegisteredDownloadVideo(quoteId) && !resolveInlineQuoteVideo(post, postId, quoteCard)) {
+                queried.add(quoteId);
+                await requestTweetDetailMedia(quoteId);
+                if (!downloadSourcesStillMatch(sources) || !state.settings.mediaDownload) return;
+              }
             }
           }
-          items = collectDownloadItems(article, statusId);
+          items = collectThreadDownloadItems(sources);
         } catch (error) {
           debugLog('download media lookup failed:', error);
+          if (!downloadSourcesStillMatch(sources)) return;
         } finally {
           pendingDownloadStarts.delete(id);
           scheduleDownloadUiRefresh();
@@ -1506,7 +1581,9 @@
 
   function refreshDownloadArticlesForMedia(statusId) {
     if (!state.settings.mediaDownload) return;
-    for (const article of downloadArticlesAwaitingMedia.get(statusId) || []) {
+    const waiting = downloadArticlesAwaitingMedia.get(statusId);
+    if (!waiting) return;
+    for (const article of [...waiting]) {
       if (article.isConnected) injectDownloadButtons(article, false);
       else trackDownloadArticleAwaitingMedia(article);
     }
@@ -1516,20 +1593,27 @@
     if (!state.settings.mediaDownload) return;
     const root = (scope && scope.querySelectorAll) ? scope : document;
     const descendants = includeNested ? root.querySelectorAll('article') : [];
-    const articles = root.matches?.('article') ? [root, ...descendants] : descendants;
-    articles.forEach((article) => {
+    const articles = root.matches?.('article') ? [root, ...descendants] : [...descendants];
+    const owners = new Set(articles.map(getDownloadRoot));
+    owners.forEach((article) => {
       if (article.closest('#BetterX-root')) return;
       const statusId = isDownloadExcludedArticle(article) ? '' : getDownloadPostIdentity(article).id;
-      const hasMedia = statusId && (mediaRegistry.has(statusId) || cardRegistry.has(statusId) ||
-        findTopLevelArticleElement(article, DOWNLOAD_MEDIA_SELECTOR));
-      trackDownloadArticleAwaitingMedia(article, hasMedia ? '' : statusId);
+      const sources = getDownloadSources(article, statusId);
+      let hasMedia = false;
+      for (const source of sources) {
+        const available = mediaRegistry.has(source.id) || cardRegistry.has(source.id)
+          || findTopLevelArticleElement(source.article, DOWNLOAD_MEDIA_SELECTOR);
+        trackDownloadArticleAwaitingMedia(source.article, available ? '' : source.id);
+        if (statusId && available) hasMedia = true;
+        if (source.article !== article) downloadControlsByArticle.delete(source.article);
+      }
       // 外壳和任一按钮都可能被单独替换。只有控件及其两个按钮仍是原节点时才复用。
       const bound = downloadControlsByArticle.get(article);
       const intact = bound && bound.controls.childElementCount === 2
         && bound.button.parentElement === bound.controls && bound.cancel.parentElement === bound.controls;
       let existingControls;
       for (const control of article.querySelectorAll('.BetterX-download-controls')) {
-        if (control.closest('article') !== article) continue;
+        if (getDownloadRoot(control.closest('article')) !== article) continue;
         if (hasMedia && intact && control === bound.controls) existingControls = control;
         else control.remove();
       }

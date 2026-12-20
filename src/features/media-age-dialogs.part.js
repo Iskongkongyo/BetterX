@@ -1,4 +1,6 @@
   const MEDIA_GRID_OVERFLOW_ATTRIBUTE = 'data-betterx-media-grid-overflow';
+  const REDESIGNED_MEDIA_LIST = 'div[class~="snap-x"][class~="overflow-x-auto"]';
+  const MEDIA_GRID_COUNT_CLASSES = ['BetterX-media-grid-count-2', 'BetterX-media-grid-count-3', 'BetterX-media-grid-count-4'];
 
   function getArticlesFromScope(scope) {
     const root = (scope && scope.querySelectorAll) ? scope : document;
@@ -7,12 +9,57 @@
 
   function removeMediaGridLayout(scope) {
     const root = (scope && scope.querySelectorAll) ? scope : document;
-    root.querySelectorAll('.BetterX-media-grid').forEach((el) => {
-      el.classList.remove('BetterX-media-grid', 'BetterX-media-grid-count-2', 'BetterX-media-grid-count-3', 'BetterX-media-grid-count-4');
+    root.querySelectorAll('.BetterX-media-grid, .BetterX-redesigned-media-grid').forEach((el) => {
+      el.classList.remove('BetterX-media-grid', 'BetterX-redesigned-media-grid', ...MEDIA_GRID_COUNT_CLASSES);
     });
-    root.querySelectorAll('.BetterX-media-grid-box').forEach((el) => el.classList.remove('BetterX-media-grid-box'));
+    root.querySelectorAll('.BetterX-media-grid-box, .BetterX-redesigned-media-grid-frame')
+      .forEach((el) => el.classList.remove('BetterX-media-grid-box', 'BetterX-redesigned-media-grid-frame'));
     root.querySelectorAll('[' + MEDIA_GRID_OVERFLOW_ATTRIBUTE + ']')
       .forEach((el) => el.removeAttribute(MEDIA_GRID_OVERFLOW_ATTRIBUTE));
+  }
+
+  function updateMediaGridOverflow(list, items, enabled) {
+    const overflowTile = enabled && items.length > 4 ? items[3] : null;
+    for (const child of list.children) {
+      if (child !== overflowTile && child.hasAttribute(MEDIA_GRID_OVERFLOW_ATTRIBUTE)) {
+        child.removeAttribute(MEDIA_GRID_OVERFLOW_ATTRIBUTE);
+      }
+    }
+    const count = '+' + (items.length - 4);
+    if (overflowTile && overflowTile.getAttribute(MEDIA_GRID_OVERFLOW_ATTRIBUTE) !== count) {
+      overflowTile.setAttribute(MEDIA_GRID_OVERFLOW_ATTRIBUTE, count);
+    }
+  }
+
+  function restoreRedesignedMediaGrid(article) {
+    const attachments = getRedesignedPostLabel(article.closest(REDESIGNED_POST_CARD), '-attachments');
+    const detail = attachments ? null : getRedesignedDetailPostLink(article);
+    const scope = attachments?.closest('article') === article ? attachments : detail ? article : null;
+    const detailId = extractStatusIdFromUrl(detail?.getAttribute('href'));
+    const list = scope && getPostElements(article, REDESIGNED_MEDIA_LIST, scope).find(candidate =>
+      !candidate.closest('form') && candidate.children.length > 1 && [...candidate.children].every(item => {
+        if (item.querySelector('video')) return true;
+        const image = item.querySelector('a[data-engagement-action="media"] img');
+        return image && (!detailId || extractStatusIdFromUrl(image.closest('a').getAttribute('href')) === detailId);
+      }));
+    const carousel = list?.closest('div[class~="group/slides"]');
+    const frame = carousel?.closest('div[style*="padding-bottom"]');
+    const items = list ? [...list.children] : [];
+    // 只改写该帖附件中的媒体轮播，保留 X 原有的图片链接、播放器和交互。
+    const enabled = Boolean(frame && scope.contains(frame) && list.parentElement.parentElement === carousel && items.length > 1);
+    for (const marked of getPostElements(article, '.BetterX-redesigned-media-grid')) {
+      if (enabled && marked === list) continue;
+      marked.classList.remove('BetterX-redesigned-media-grid', ...MEDIA_GRID_COUNT_CLASSES);
+      updateMediaGridOverflow(marked, [], false);
+    }
+    for (const marked of getPostElements(article, '.BetterX-redesigned-media-grid-frame')) {
+      if (!enabled || marked !== frame) marked.classList.remove('BetterX-redesigned-media-grid-frame');
+    }
+    if (!enabled) return;
+    list.classList.add('BetterX-redesigned-media-grid');
+    MEDIA_GRID_COUNT_CLASSES.forEach((name, index) => list.classList.toggle(name, index === Math.min(items.length, 4) - 2));
+    frame.classList.add('BetterX-redesigned-media-grid-frame');
+    updateMediaGridOverflow(list, items, true);
   }
 
   function restoreMediaGridInArticle(article) {
@@ -20,18 +67,7 @@
     article.querySelectorAll('[data-testid="ScrollSnap-List"]').forEach((list) => {
       const items = [...list.children].filter((child) => child.getAttribute('role') === 'presentation');
       const nav = list.closest('nav[role="navigation"]');
-      const overflowTile = nav && items.length > 4 ? items[3] : null;
-      for (const child of list.children) {
-        if (child !== overflowTile && child.hasAttribute(MEDIA_GRID_OVERFLOW_ATTRIBUTE)) {
-          child.removeAttribute(MEDIA_GRID_OVERFLOW_ATTRIBUTE);
-        }
-      }
-      if (overflowTile) {
-        const count = '+' + (items.length - 4);
-        if (overflowTile.getAttribute(MEDIA_GRID_OVERFLOW_ATTRIBUTE) !== count) {
-          overflowTile.setAttribute(MEDIA_GRID_OVERFLOW_ATTRIBUTE, count);
-        }
-      }
+      updateMediaGridOverflow(list, items, Boolean(nav));
       if (!nav) return;
       nav.classList.remove('BetterX-media-grid', 'BetterX-media-grid-count-2', 'BetterX-media-grid-count-3', 'BetterX-media-grid-count-4');
       if (nav.parentElement) nav.parentElement.classList.remove('BetterX-media-grid-box');
@@ -39,6 +75,7 @@
       nav.classList.add('BetterX-media-grid', `BetterX-media-grid-count-${Math.min(items.length, 4)}`);
       if (nav.parentElement) nav.parentElement.classList.add('BetterX-media-grid-box');
     });
+    restoreRedesignedMediaGrid(article);
   }
 
   function applyMediaGridLayout(scope) {
@@ -54,24 +91,38 @@
   // 原理：X 对敏感/成人媒体加「年龄限制」遮罩，点「显示」只会弹二维码要求去 App 验证，
   // 网页端无效。但这些媒体的真实地址仍能从时间线接口/DOM 取到（与下载同源）。
   // 所以这里不点按钮，而是直接用原图/视频把遮罩内联替换掉，且不改动账号设置。
-  const AGE_WARN_RE = /年龄限制|成人内容|敏感内容|敏感媒体|可能不适合|验证.{0,6}年龄|个人资料验证|age[- ]?restricted|adult content|sensitive (?:media|content)|might not be suitable|verify your age|profile to view/i;
+  const AGE_WARN_RE = /年龄限制|年齡限制|成人内容|成人內容|敏感内容|敏感內容|敏感媒体|敏感媒體|可能不适合|可能不適合|验证.{0,6}年龄|驗證.{0,6}年齡|个人资料验证|年齢制限|センシティブな(?:内容|メディア)|age[- ]?restricted|adult content|sensitive (?:media|content)|might not be suitable|verify your age|profile to view/i;
+  const AGE_POST_CONTENT = '[data-testid="tweetText"], [data-testid="User-Name"], [id$="-text"], [id$="-author"], [id$="-social"], [data-post-avatar]';
+  const AGE_MASK_BOUNDARY = AGE_POST_CONTENT + ', article, div[lang], [role="group"], a[href*="/status/"] time';
+  const waitingAgeMedia = new Map();
 
   function findAgeWarnEl(article) {
-    const nodes = article.querySelectorAll('span, div[dir="ltr"]');
-    for (const el of nodes) {
-      if (el.closest('[data-testid="tweetText"]')) continue;
+    if (!AGE_WARN_RE.test(article.textContent)) return null;
+    const attachments = getRedesignedPostLabel(article.closest(REDESIGNED_POST_CARD), '-attachments');
+    const scope = attachments?.closest('article') === article ? attachments : article;
+    const candidates = scope.querySelectorAll('span, p, h2, h3, div');
+    if (scope === attachments && [...scope.childNodes].some(node => node.nodeType === 3 && AGE_WARN_RE.test(node.nodeValue))
+        && !scope.querySelector(AGE_POST_CONTENT + ', article')) return scope;
+    for (const el of candidates) {
+      if (el.childElementCount && el.matches('div') && !el.hasAttribute('dir')
+          && ![...el.childNodes].some(node => node.nodeType === 3 && AGE_WARN_RE.test(node.nodeValue))) continue;
       const t = (el.textContent || '').trim();
-      if (t && t.length <= 400 && AGE_WARN_RE.test(t)) return el;
+      if (!t || t.length > 400 || !AGE_WARN_RE.test(t) || !isOwnPostMetadata(article, el)) continue;
+      if (el.closest(AGE_POST_CONTENT + ', .BetterX-unlocked, form') || el.querySelector(AGE_POST_CONTENT + ', article')) continue;
+      if (scope === article && el.closest('div[lang]')) continue;
+      return el;
     }
     return null;
   }
 
-  // 从警告文案向上找到整个“遮罩块”（只含警告文本、不含正文的最大祖先）
+  // 新版正文不再带 tweetText。替换范围止于附件，避免连同作者、正文、互动栏一起隐藏。
   function getAgeMaskBlock(warnEl, article) {
+    const attachments = warnEl.closest('[id$="-attachments"]');
+    if (attachments?.closest('article') === article && !attachments.querySelector('article, ' + AGE_POST_CONTENT)) return attachments;
     let best = warnEl;
     let el = warnEl.parentElement;
     for (let i = 0; i < 10 && el && el !== article; i++, el = el.parentElement) {
-      if (el.querySelector('[data-testid="tweetText"]')) break;
+      if (el.querySelector(AGE_MASK_BOUNDARY)) break;
       if ((el.textContent || '').length <= 500) best = el; else break;
     }
     return best;
@@ -142,14 +193,13 @@
 
   function revealCardUnderMask(warnEl, article) {
     if (!warnEl || !article) return;
-    if (warnEl.closest('.BetterX-mask-hidden')) return; // 已揭掉，避免重复处理
     // 仅当帖子确实存在可露出的真实卡片 / 播放器时才动手，否则保持原状（避免误伤纯图片遮罩）
-    if (!article.querySelector(CARD_CONTENT_SEL)) return;
+    if (!getPostElements(article, CARD_CONTENT_SEL).length) return;
     // 从警告文案向上找“遮罩覆盖层”：包含文案与按钮、但本身不含真实卡片内容的最上层祖先
     let overlay = warnEl;
     let el = warnEl.parentElement;
     for (let i = 0; i < 14 && el && el !== article; i++, el = el.parentElement) {
-      if (el.querySelector(CARD_CONTENT_SEL)) break; // 到达含真实内容的层，停止上移
+      if (el.querySelector(CARD_CONTENT_SEL + ', ' + AGE_MASK_BOUNDARY)) break;
       overlay = el;
     }
     if (!overlay || overlay === article) return;
@@ -157,32 +207,44 @@
     overlay.classList.add('BetterX-mask-hidden');
   }
 
+  function refreshWaitingAgeMedia(statusId) {
+    if (!state.settings.bypassAgeRestriction || !waitingAgeMedia.size) return;
+    // 重查可能重新登记仍在等待的节点，遍历快照避免重复处理同一行。
+    for (const [article, id] of [...waitingAgeMedia]) {
+      if (id === statusId && article.isConnected) unlockAgeRestricted(article);
+    }
+  }
+
   function unlockAgeRestricted(article) {
     if (!article || !article.querySelector) return;
     if (article.closest('#BetterX-root')) return;
-    if (article.querySelector('.BetterX-unlocked')) return; // 已处理，避免重复注入
+    waitingAgeMedia.delete(article);
     const warnEl = findAgeWarnEl(article);
-    if (!warnEl) return;
-    const statusId = extractStatusIdFromUrl(getStatusLink(article));
+    if (!warnEl && !article.querySelector('.BetterX-unlocked, .BetterX-mask-hidden')) return;
+    const statusUrl = getStatusLink(article);
+    const statusId = extractStatusIdFromUrl(statusUrl) || '';
+    // 同一虚拟行可能已换帖，先清理旧媒体，避免它再次被当作新帖的媒体来源。
+    const block = warnEl && getAgeMaskBlock(warnEl, article);
+    for (const box of getPostElements(article, '.BetterX-unlocked')) {
+      if (block && box.previousElementSibling === block && box.dataset.statusId === statusId
+          && block.classList.contains('BetterX-mask-hidden')) return;
+      box.remove();
+    }
+    for (const hidden of getPostElements(article, '.BetterX-mask-hidden')) hidden.classList.remove('BetterX-mask-hidden');
+    if (!warnEl || !block?.parentElement) return;
+    // 新版卡片切换时外壳和时间链接可能暂时不一致，旧版仍支持仅从 DOM 提取媒体。
+    if (!statusId && article.closest(REDESIGNED_POST_CARD)) return;
     const media = collectMedia(article, statusId);
     if (!media.photos.length && !media.gifs.length && !media.videos.length) {
-      // 无标准媒体：优先用卡片注册表（从 GraphQL 采集的第三方引用卡片 / 内嵌播放器媒体）手动注入
-      const card = statusId ? cardRegistry.get(String(statusId)) : null;
-      if (card && (card.photos.length || card.gifs.length || card.videos.length)) {
-        const cblock = getAgeMaskBlock(warnEl, article);
-        if (!cblock || !cblock.parentElement) return;
-        cblock.classList.add('BetterX-mask-hidden');
-        cblock.insertAdjacentElement('afterend', buildUnlockedMediaEl(card, getStatusLink(article)));
-        return;
-      }
-      // 仍取不到：回退到“揭掉遮罩层”（适用于真实卡片仍在 DOM 的情况）
+      // collectMedia 已包含卡片注册表。媒体数据晚于 DOM 到达时，只重试对应帖子。
+      if (statusId) waitingAgeMedia.set(article, statusId);
       revealCardUnderMask(warnEl, article);
       return;
     }
-    const block = getAgeMaskBlock(warnEl, article);
-    if (!block || !block.parentElement) return;
+    const box = buildUnlockedMediaEl(media, statusUrl);
+    box.dataset.statusId = statusId;
+    block.insertAdjacentElement('afterend', box);
     block.classList.add('BetterX-mask-hidden');
-    block.insertAdjacentElement('afterend', buildUnlockedMediaEl(media, getStatusLink(article)));
   }
 
   function revealAgeRestricted(scope) {
@@ -191,6 +253,7 @@
   }
 
   function removeUnlockedMedia() {
+    waitingAgeMedia.clear();
     document.querySelectorAll('.BetterX-unlocked').forEach((el) => el.remove());
     document.querySelectorAll('.BetterX-mask-hidden').forEach((el) => el.classList.remove('BetterX-mask-hidden'));
   }

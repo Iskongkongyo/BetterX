@@ -4,6 +4,10 @@
   let navigationOccurred = false;
   let navigationListenerInstalled = false;
   let navigationRefreshReady = false;
+  let profileRedirectInProgress = false;
+  let pendingProfileNavigation = null;
+  const PROFILE_TABS_TIMEOUT_MS = 15000;
+  const PROFILE_HIGHLIGHT_LABELS = new Set(['亮点', '亮點', '精選', '精选', 'highlights', 'ハイライト', '하이라이트']);
 
   function usesExpandedLayout() {
     return !!(state.settings.layoutEnabled && (
@@ -145,51 +149,143 @@
     return match ? getBareProfileHandle(match[1]).toLowerCase() : '';
   }
 
-  function applyPreferredProfileViewToUrl(targetUrl, handle, view, sort) {
-    const isMediaView = view === 'video' || view === 'photo';
-    if (isMediaView) targetUrl.pathname = `/${handle}/media`;
-    else targetUrl.pathname = view === 'posts' ? `/${handle}` : `/${handle}/${view}`;
-
-    // X 的视频与图片共用 /media；图片由 filter=photo 区分。
-    // 媒体页不支持主页帖子热门排序，避免拼出无效的 sort + filter 组合。
-    if (view === 'photo') targetUrl.searchParams.set('filter', 'photo');
-    else if (isMediaView) targetUrl.searchParams.delete('filter');
-    if (!isMediaView && sort === 'popular') targetUrl.searchParams.set('sort', 'popular');
-    else targetUrl.searchParams.delete('sort');
-    return targetUrl;
-  }
-
-  function getPreferredProfileViewUrl(rawUrl) {
-    const view = getConfiguredProfileDefaultView();
-    const sort = getConfiguredProfilePostSort();
+  function getPreferredProfileViewUrl(rawUrl, view = getConfiguredProfileDefaultView(), sort = getConfiguredProfilePostSort()) {
     if (view === 'posts' && sort === 'recent') return '';
-    let targetUrl;
-    try { targetUrl = new URL(rawUrl, location.href); } catch (err) { return ''; }
-    if (!/^(?:x|twitter)\.com$/i.test(targetUrl.hostname)) return '';
-    const handle = getBareProfileHandle(targetUrl.pathname);
+    let url;
+    try { url = new URL(rawUrl, location.href); } catch (err) { return ''; }
+    if (url.origin !== location.origin) return '';
+    const handle = getBareProfileHandle(url.pathname);
     if (!handle) return '';
-    applyPreferredProfileViewToUrl(targetUrl, handle, view, sort);
-    return targetUrl.href;
+
+    const media = view === 'photo' || view === 'video' || view === 'live';
+    const tab = media ? 'media' : view;
+    url.pathname = '/' + handle + (tab === 'posts' ? '' : '/' + tab);
+    // /media 默认是照片。帖子、全部和亮点都可独立选择最近或热门。
+    if (view === 'video' || view === 'live') url.searchParams.set('filter', view);
+    else url.searchParams.delete('filter');
+    if (!media && sort === 'popular') url.searchParams.set('sort', 'popular');
+    else url.searchParams.delete('sort');
+    return url.href;
   }
 
-  function navigateToPreferredProfileView(targetUrl, replace) {
+  function navigateToPreferredProfileView(targetUrl) {
     try {
-      const method = replace ? 'replaceState' : 'pushState';
-      history[method](history.state, '', targetUrl);
-      // document-start 时 X 尚未启动，改写 URL 后让它首次读取正确页签即可；
-      // 已启动时主动通知路由器，避免整页刷新出现黑色开屏。
-      if (document.readyState !== 'loading') {
-        const event = typeof PopStateEvent === 'function' ? new PopStateEvent('popstate') : new Event('popstate');
-        window.dispatchEvent(event);
-      }
+      // 仅用于浏览器直接打开的新文档，确保 X 收到与首屏地址匹配的页面数据。
+      profileRedirectInProgress = true;
+      location.replace(targetUrl);
       return true;
     } catch (err) {
-      try {
-        if (replace) location.replace(targetUrl);
-        else location.assign(targetUrl);
-      } catch (fallbackError) {}
+      profileRedirectInProgress = false;
+      clearProfileDefaultViewRedirectGuard();
       return false;
     }
+  }
+
+  function cancelPendingProfileNavigation() {
+    if (!pendingProfileNavigation) return;
+    clearTimeout(pendingProfileNavigation.timer);
+    pendingProfileNavigation = null;
+  }
+
+  function matchesProfileDestination(value, target) {
+    if (!value) return false;
+    try {
+      const url = new URL(value, location.href);
+      return url.origin === target.origin && url.pathname.toLowerCase() === target.pathname.toLowerCase()
+        && url.searchParams.get('filter') === target.searchParams.get('filter')
+        && url.searchParams.get('sort') === target.searchParams.get('sort');
+    } catch (err) { return false; }
+  }
+
+  function findReadyProfileTabs(handle) {
+    const tablists = document.querySelectorAll('main [role="tablist"], [data-testid="primaryColumn"] [role="tablist"]');
+    for (const tablist of tablists) {
+      if (tablist.closest('article, [role="article"], aside, [role="dialog"], #BetterX-root, [hidden], [inert], [aria-hidden="true"], [aria-busy="true"]')
+          || !tablist.getClientRects().length) continue;
+      // URL 往往先于用户资料更新，旧用户的页签也可能还在。用回复、转帖等
+      // 原生链接确认身份，分批更新中混有两个用户的页签不能作为就绪信号。
+      const links = [...tablist.querySelectorAll('a[href]')].filter(link => link.origin === location.origin
+        && link.getClientRects().length && getProfilePageHandle(link.pathname));
+      if (links.length && links.every(link => getProfilePageHandle(link.pathname) === handle)) return tablist;
+    }
+    return null;
+  }
+
+  function findNativeProfileTab(tablist, pending) {
+    const link = [...tablist.querySelectorAll('a[href]')].find(item => matchesProfileDestination(item.href, pending.target)
+      && (!item.target || item.target === '_self') && !item.hasAttribute('download')
+      && item.getAttribute('aria-disabled') !== 'true' && item.getClientRects().length);
+    // 无 href 的亮点按钮只能打开默认顺序。热门要一次性应用带 sort 的目标地址。
+    if (link || pending.view !== 'highlights' || pending.sort === 'popular') return link;
+    // 新版部分主页使用按钮，隐藏的占位文字会让 textContent 中的标签重复。
+    return [...tablist.querySelectorAll('button[role="tab"]')].find(button => {
+      if (button.disabled || button.getAttribute('aria-disabled') === 'true' || !button.getClientRects().length) return false;
+      const label = button.getAttribute('aria-label') || button.innerText;
+      return PROFILE_HIGHLIGHT_LABELS.has(label.trim().toLowerCase());
+    });
+  }
+
+  function applyProfileDestination(pending) {
+    if (pendingProfileNavigation !== pending) return;
+    if (location.href !== pending.source || now() >= pending.deadline || shouldBypassProfileNavigationRedirect()
+        || pending.view !== getConfiguredProfileDefaultView() || pending.sort !== getConfiguredProfilePostSort()) {
+      cancelPendingProfileNavigation();
+      return;
+    }
+
+    const tablist = findReadyProfileTabs(pending.handle);
+    if (!tablist) {
+      pending.timer = setTimeout(() => applyProfileDestination(pending), 200);
+      return;
+    }
+    // 原生页签只点一次。用户资料已加载但目标入口缺失时才走同文档路由。
+    const tab = !pending.triedTab && findNativeProfileTab(tablist, pending);
+    if (tab) {
+      pending.triedTab = true;
+      const preventReload = event => {
+        if (tab.contains(event.target)) event.preventDefault();
+      };
+      window.addEventListener('click', preventReload);
+      try { tab.click(); }
+      finally { window.removeEventListener('click', preventReload); }
+      if (pendingProfileNavigation === pending) {
+        pending.timer = setTimeout(() => applyProfileDestination(pending), 350);
+      }
+      return;
+    }
+
+    // 有些主页没有亮点入口，媒体及排序也可能只有下拉菜单。等 X 提交新用户的
+    // 历史条目后再切换同一条目的 URL，不能把离开前的时间线状态带到新主页。
+    cancelPendingProfileNavigation();
+    const page = getPageWindow();
+    const pageHistory = page.history || history;
+    try {
+      const event = new page.PopStateEvent('popstate', { state: pageHistory.state });
+      pageHistory.replaceState(pageHistory.state, '', pending.target.href);
+      page.dispatchEvent(event);
+    } catch (err) {
+      debugLog('profile tab navigation failed:', err);
+    }
+  }
+
+  function startPreferredProfileNavigation() {
+    const handle = getBareProfileHandle().toLowerCase();
+    if (!handle || shouldBypassProfileNavigationRedirect()) return;
+    const view = getConfiguredProfileDefaultView();
+    const sort = getConfiguredProfilePostSort();
+    const source = location.href;
+    const href = getPreferredProfileViewUrl(source, view, sort);
+    if (!href || href === source || consumeProfileDefaultViewRedirectGuard(handle, view, sort)) return;
+    const pending = { handle, view, sort, source, target: new URL(href), triedTab: false,
+      deadline: now() + PROFILE_TABS_TIMEOUT_MS, timer: null };
+    pendingProfileNavigation = pending;
+    // 等本次 pushState 的调用栈结束，避免在 X 正在切换用户时重入路由。
+    pending.timer = setTimeout(() => applyProfileDestination(pending), 0);
+  }
+
+  function isAutomaticProfileHistoryPush(url) {
+    const pending = pendingProfileNavigation;
+    return pending?.triedTab && location.href === pending.source && matchesProfileDestination(url, pending.target);
   }
 
   function isExplicitProfileTabLink(link) {
@@ -198,6 +294,18 @@
 
   function isProfileLinkRewriteExcludedTarget(target) {
     return !!(target && target.closest && target.closest(PROFILE_LINK_REWRITE_EXCLUSION_SELECTOR));
+  }
+
+  function isNativeProfileMenuTarget(target) {
+    let menu = target.closest('[role="menu"], [role="listbox"]');
+    // 排序子菜单由帖子菜单里的 menuitem 打开，两层 aria-labelledby 都可追溯到主页页签。
+    for (let depth = 0; menu && depth < 3; depth++) {
+      const id = menu.getAttribute('aria-labelledby')?.split(/\s+/)[0];
+      const trigger = id && document.getElementById(id);
+      if (trigger?.matches('[role="tab"]') && trigger.closest('[role="tablist"]')) return true;
+      menu = trigger?.closest('[role="menu"], [role="listbox"]');
+    }
+    return false;
   }
 
   function armProfileNavigationBypassGuard() {
@@ -218,56 +326,18 @@
     return false;
   }
 
-  function getSearchResultProfileHandle(resultContainer) {
-    if (!resultContainer || !resultContainer.querySelector) return '';
-    const avatar = resultContainer.querySelector('[data-testid^="UserAvatar-Container-"]');
-    const avatarTestId = avatar ? (avatar.getAttribute('data-testid') || '') : '';
-    const avatarMatch = avatarTestId.match(/^UserAvatar-Container-([a-z0-9_]{1,15})$/i);
-    if (avatarMatch && !PROFILE_ROOT_ROUTE_EXCLUSIONS.has(avatarMatch[1].toLowerCase())) return avatarMatch[1];
-
-    // 搜索联想项目前是没有 href 的 button；头像 testid 取不到时，再从独立的 @用户名文本兜底。
-    const handleMatch = String(resultContainer.innerText || resultContainer.textContent || '')
-      .match(/(?:^|\s)@([a-z0-9_]{1,15})(?=\s|$)/i);
-    return handleMatch && !PROFILE_ROOT_ROUTE_EXCLUSIONS.has(handleMatch[1].toLowerCase())
-      ? handleMatch[1]
-      : '';
-  }
-
   function getProfileTargetFromClickTarget(target) {
-    if (!target || !target.closest) return null;
-    if (isProfileLinkRewriteExcludedTarget(target)) return null;
-    const directLink = target.closest('a[href]');
-    const directHandle = directLink ? getBareProfileHandle(directLink.pathname) : '';
-    if (directHandle) return { link: directLink, handle: directHandle, url: directLink.href };
-
-    const resultContainer = target.closest('[data-testid="UserCell"], [data-testid="typeaheadResult"]');
-    if (!resultContainer) return null;
-    // PC 的 UserCell 自身就是 button；移动端探索页则是 typeaheadResult 包住 TypeaheadUser 主按钮。
-    // 只放行这两个“打开用户”的主控件，继续排除内部额外嵌套的关注、菜单和表单控件。
-    const interactive = target.closest('button, [role="button"], [role="menuitem"], input, select, textarea');
-    const interactiveTestId = interactive ? (interactive.getAttribute('data-testid') || '') : '';
-    const isPrimaryResultControl = interactive === resultContainer
-      || interactiveTestId === 'UserCell'
-      || interactiveTestId === 'TypeaheadUser';
-    if (interactive && !isPrimaryResultControl) return null;
-
-    const nestedLink = [...resultContainer.querySelectorAll('a[href]')].find((candidate) => (
-      !!getBareProfileHandle(candidate.pathname)
-    ));
-    if (nestedLink) {
-      return { link: nestedLink, handle: getBareProfileHandle(nestedLink.pathname), url: nestedLink.href };
-    }
-    const handle = getSearchResultProfileHandle(resultContainer);
-    return handle
-      ? { link: null, handle, url: new URL(`/${handle}`, location.origin).href }
-      : null;
+    const link = target.closest('a[href]');
+    if (!link || link.origin !== location.origin || link.hasAttribute('download')
+        || (link.target && link.target !== '_self')) return null;
+    const handle = getBareProfileHandle(link.pathname);
+    return handle ? { link, handle } : null;
   }
 
-  function redirectBareProfileToPreferredView(initialLoad = true) {
-    if (initialLoad) {
-      const navigationType = globalThis.performance?.getEntriesByType?.('navigation')?.[0]?.type;
-      if (navigationOccurred || navigationType === 'back_forward' || navigationType === 'reload') return false;
-    }
+  function redirectBareProfileToPreferredView() {
+    if (profileRedirectInProgress || navigationOccurred) return false;
+    const navigationType = globalThis.performance?.getEntriesByType?.('navigation')?.[0]?.type;
+    if (navigationType === 'back_forward' || navigationType === 'reload') return false;
     const view = getConfiguredProfileDefaultView();
     const sort = getConfiguredProfilePostSort();
     // “帖子 + 最近”就是 X 的用户主页默认状态，无需额外改写 URL。
@@ -281,50 +351,43 @@
     // X 在目标页签不可用时会自行回退到 /用户名；消费本次跳转的短期标记后停留在“帖子”，避免来回跳转。
     if (consumeProfileDefaultViewRedirectGuard(handle, view, sort)) return false;
 
-    const targetUrl = new URL(location.href);
-    applyPreferredProfileViewToUrl(targetUrl, handle, view, sort);
-    if (targetUrl.href === new URL(location.href).href) return false;
-    // replaceState 不会把“纯主页”留在历史记录里，按返回键时也不会来回重定向。
+    const targetUrl = getPreferredProfileViewUrl(location.href, view, sort);
+    if (!targetUrl || targetUrl === location.href) return false;
+    // replace 保留原有历史位置，按返回键时直接回到用户进入主页之前的位置。
     armProfileDefaultViewRedirectGuard(handle, view, sort);
-    navigateToPreferredProfileView(targetUrl.href, true);
-    return true;
+    return navigateToPreferredProfileView(targetUrl);
   }
 
   function installProfileDefaultViewLinkRewrite() {
+    document.addEventListener('pointerdown', (event) => {
+      if (event.isTrusted) cancelPendingProfileNavigation();
+    }, true);
     document.addEventListener('click', (event) => {
+      // 原生控件的自动 click 不是用户账号切换动作，也不能取消正在执行的页签步骤。
+      if (event.isTrusted === false) return;
       if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      if (event.isTrusted) cancelPendingProfileNavigation();
       const target = event.target;
       if (!target || !target.closest) return;
       if (isProfileLinkRewriteExcludedTarget(target)) {
-        armProfileNavigationBypassGuard();
+        if (!isNativeProfileMenuTarget(target)) armProfileNavigationBypassGuard();
         return;
       }
-      // 账号切换弹层实际使用 HoverCard + 无 href 的 UserCell，而不是 role="menu"。
-      // 点击左下角账号按钮时已经设置短期标记；这里必须在解析 UserCell 之前读取它，
-      // 否则会把“切换账号”误接管成 /目标账号/all 的普通主页导航。
+      // 账号切换弹层内的链接也可能指向普通主页。
       if (shouldBypassProfileNavigationRedirect()) return;
       const profileTarget = getProfileTargetFromClickTarget(target);
       if (!profileTarget) return;
       const { link, handle } = profileTarget;
-      if (link && link.hasAttribute('download')) return;
       if (handle.toLowerCase() === profileVisitHandle) return;
       const view = getConfiguredProfileDefaultView();
       const sort = getConfiguredProfilePostSort();
       // 用户点击个人主页的“帖子”页签是明确选择，跳过一次默认页签重定向。
-      if (handle && (view !== 'posts' || sort !== 'recent') && link && isExplicitProfileTabLink(link)) {
+      if (view === 'posts' && sort === 'recent') return;
+      if (isExplicitProfileTabLink(link)) {
         armProfileDefaultViewRedirectGuard(handle, view, sort);
         return;
       }
-      const preferredUrl = getPreferredProfileViewUrl(profileTarget.url);
-      // 某些 X SPA 路由会在事件开始时缓存原 href，单纯改写属性可能仍打开“帖子”页。
-      // 搜索联想的 UserCell 甚至没有 href；必须在 X 先初始化“帖子”页之前接管点击。
-      if (preferredUrl && (!link || link.href !== preferredUrl)) {
-        if (!handle) return;
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        armProfileDefaultViewRedirectGuard(handle, view, sort);
-        navigateToPreferredProfileView(preferredUrl, false);
-      }
+      // 普通作者链接由 X 原样处理。等目标账号的主页就绪后，历史监听再应用偏好。
     }, true);
   }
 
@@ -334,12 +397,16 @@
     navigationListenerInstalled = true;
     profileVisitHandle = getProfilePageHandle(location.pathname);
     let lastUrl = location.href;
+    window.addEventListener('pageshow', () => { profileRedirectInProgress = false; });
     const onNav = (restorePosition, fromHistory = false) => {
+      if (fromHistory) cancelPendingProfileNavigation();
       if (location.href === lastUrl) return;
       lastUrl = location.href;
+      profileRedirectInProgress = false;
       navigationOccurred = true;
       const previousProfile = profileVisitHandle;
       const currentProfile = getProfilePageHandle(location.pathname);
+      cancelPendingProfileNavigation();
       // 帖子详情与图片层属于当前访问，包括主页里打开的他人帖子。
       if (currentProfile || !extractStatusIdFromUrl(location.pathname)) profileVisitHandle = currentProfile;
       if (previousProfile && previousProfile !== profileVisitHandle
@@ -350,26 +417,38 @@
         if (state.settings.hideReposts) syncRepostHidingRoot();
         refreshAuthorLinks();
       }
-      if (!fromHistory && currentProfile && currentProfile !== previousProfile
-          && redirectBareProfileToPreferredView(false)) return;
+      if (!fromHistory && currentProfile && currentProfile !== previousProfile) startPreferredProfileNavigation();
       if (!navigationRefreshReady) return;
       installNetworkHooks();
       scheduleNavigationRefresh(restorePosition ? layoutScrollPositions.get(lastUrl) : null);
     };
     window.addEventListener('popstate', (event) => {
-      if (navigationRefreshReady) rememberLayoutScrollPosition(lastUrl);
+      if (navigationRefreshReady && location.href !== lastUrl) rememberLayoutScrollPosition(lastUrl);
       onNav(true, event.isTrusted);
     });
-    const origPush = history.pushState;
-    history.pushState = function (...args) {
+    // 油猴的脚本和 X 可能位于不同 JavaScript realm。包装页面自己的 History，
+    // 才能接住 React 原生 Link 提交的目标路由数据。
+    const pageHistory = getPageWindow().history || history;
+    const origPush = pageHistory.pushState;
+    const origReplace = pageHistory.replaceState;
+    pageHistory.pushState = function (...args) {
       const previousUrl = location.href;
       if (navigationRefreshReady) rememberLayoutScrollPosition(previousUrl);
-      const r = origPush.apply(this, args);
+      // 原生页签控件已为目标页准备好自己的路由数据。自动切换只替换本次主页的
+      // 历史位置，保留进入该主页之前的时间线和用户手动选择页签的正常历史。
+      const automatic = isAutomaticProfileHistoryPush(args[2]);
+      if (automatic && args[0] && pageHistory.state) {
+        for (const key of ['idx', '__TSR_index']) {
+          if (Number.isSafeInteger(pageHistory.state[key]) && args[0][key] === pageHistory.state[key] + 1) {
+            args[0] = { ...args[0], [key]: pageHistory.state[key] };
+          }
+        }
+      }
+      const r = (automatic ? origReplace : origPush).apply(this, args);
       onNav(false);
       return r;
     };
-    const origReplace = history.replaceState;
-    history.replaceState = function (...args) {
+    pageHistory.replaceState = function (...args) {
       const previousUrl = location.href;
       if (navigationRefreshReady) rememberLayoutScrollPosition(previousUrl);
       const r = origReplace.apply(this, args);

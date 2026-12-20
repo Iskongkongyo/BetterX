@@ -1,8 +1,14 @@
+  const REDESIGNED_TRENDS_LINK = 'a[href="/explore"], a[href^="/explore?"]';
+  const REDESIGNED_TRENDS_CARD = 'section:has(> :is(' + REDESIGNED_TRENDS_LINK + '))';
+  const REDESIGNED_FOLLOW_CARD = 'section:has(> [data-who-to-follow])';
+  const REDESIGNED_NFL_CARD = 'section[aria-labelledby]:has(a[href="/i/nfl/games"], a[href^="/i/nfl/games?"])';
   const DISMISS_WIDGET_RULES = [
     { key: 'hideWhatsHappening', className: 'BetterX-whatsnew-hidden', rootClass: 'BetterX-hide-whatsnew',
-      selector: 'section[role="region"]', resolve: getWhatsHappeningContainer, bindings: new WeakMap() },
+      selector: 'section[role="region"], ' + REDESIGNED_TRENDS_CARD, resolve: getWhatsHappeningContainer, bindings: new WeakMap() },
     { key: 'hideWhoToFollow', className: 'BetterX-who-to-follow-hidden', rootClass: 'BetterX-hide-who-to-follow',
-      selector: 'aside[role="complementary"]', resolve: getWhoToFollowContainer, bindings: new WeakMap() },
+      selector: 'aside[role="complementary"], ' + REDESIGNED_FOLLOW_CARD, resolve: getWhoToFollowContainer, bindings: new WeakMap() },
+    { key: 'hideNfl', className: 'BetterX-nfl-card-hidden', rootClass: 'BetterX-hide-nfl-card',
+      selector: REDESIGNED_NFL_CARD, resolve: getRedesignedNflContainer, bindings: new WeakMap() },
     { key: 'hideMoney', className: 'BetterX-money-hidden', rootClass: 'BetterX-hide-money',
       selector: 'a[href*="/i/money"]', resolve: getMoneyEntry, bindings: new WeakMap() },
   ];
@@ -18,6 +24,13 @@
     return !element.closest('article, [data-testid="tweet"], #BetterX-root, [data-testid="primaryColumn"]');
   }
 
+  function isRedesignedSidebarCard(card) {
+    return isOutsidePostContent(card)
+      && !card.closest('[role="article"], [role="dialog"], #layers')
+      && (!card.closest('main') || card.closest('aside, [data-testid="sidebarColumn"]'))
+      && !card.querySelector('article, [role="article"], [data-testid="tweet"]');
+  }
+
   function getExclusiveWidgetContainer(marker) {
     let container = marker;
     for (let depth = 0; depth < 2; depth++) {
@@ -31,19 +44,37 @@
   }
 
   function getWhatsHappeningContainer(region) {
+    if (region.matches(REDESIGNED_TRENDS_CARD) && isRedesignedSidebarCard(region)) {
+      const rows = region.querySelectorAll('section[aria-labelledby] ul [role="link"][data-href*="/search?"][data-href*="vertical=trends"]');
+      if ([...rows].some(row => {
+        const href = row.getAttribute('data-href');
+        return href.startsWith('/search?') || isXApiResponse(href, /^\/search$/);
+      })) return getExclusiveWidgetContainer(region);
+    }
     if (!region.matches('section[role="region"]') || !isOutsidePostContent(region)) return null;
     // “有什么新鲜事”的可访问标题与随机 ID 会随语言和渲染变化；组合稳定的趋势标记与探索入口。
     if (region.querySelector('article, [data-testid="tweet"]') || !region.querySelector('[data-testid="trend"]')
-        || !region.querySelector('a[href="/explore/tabs/for-you"], a[href^="/explore/tabs/for-you?"]')) return null;
+        || !region.querySelector('a[href="/explore/tabs/for-you"], a[href^="/explore/tabs/for-you?"], '
+          + 'a[href="/explore/tabs/for_you"], a[href^="/explore/tabs/for_you?"]')) return null;
     return getExclusiveWidgetContainer(region);
   }
 
   function getWhoToFollowContainer(aside) {
+    if (aside.matches(REDESIGNED_FOLLOW_CARD) && isRedesignedSidebarCard(aside)
+        && aside.querySelector(':scope > a:is([href="/i/connect_people"], [href^="/i/connect_people?"])')) {
+      return getExclusiveWidgetContainer(aside);
+    }
     if (!aside.matches('aside[role="complementary"]') || !isOutsidePostContent(aside)) return null;
     // 仅处理独立的推荐卡片，关注者页、搜索结果和正文中的 UserCell 不属于此结构。
     if (aside.querySelector('article, [data-testid="tweet"]') || !aside.querySelector('[data-testid="UserCell"]')
         || !aside.querySelector('a[href="/i/connect_people"], a[href^="/i/connect_people?"]')) return null;
     return getExclusiveWidgetContainer(aside);
+  }
+
+  function getRedesignedNflContainer(card) {
+    if (card.matches(REDESIGNED_NFL_CARD) && isRedesignedSidebarCard(card)
+        && card.querySelector('ul a[href^="/i/nfl/game/"]')) return getExclusiveWidgetContainer(card);
+    return null;
   }
 
   function getMoneyEntry(link) {
@@ -114,17 +145,21 @@
   ].join(', ');
 
   function updateRepostHiding(article) {
-    if (!article.matches('article[data-testid="tweet"]')) return;
-    const isTimelinePost = article.closest('main, [data-testid="primaryColumn"]')
-      && !article.parentElement?.closest('article')
-      && !article.closest('#BetterX-root, #layers, [role="dialog"], [data-testid="sidebarColumn"]');
-    const hasRepostContext = isTimelinePost && [...article.querySelectorAll('[data-testid="socialContext"]')].some((context) => {
+    const redesigned = article.closest(REDESIGNED_POST_CARD);
+    const card = redesigned || article;
+    if (!redesigned && !article.matches('article[data-testid="tweet"]')) return;
+    const isTimelinePost = card.closest('main, [data-testid="primaryColumn"]')
+      && !card.parentElement?.closest('article, [role="article"]')
+      && !card.closest('#BetterX-root, #layers, [role="dialog"], aside, [data-testid="sidebarColumn"]');
+    const social = getRedesignedPostLabel(redesigned, '-social');
+    const contexts = redesigned ? (social ? [social] : []) : article.querySelectorAll('[data-testid="socialContext"]');
+    const hasRepostContext = isTimelinePost && [...contexts].some((context) => {
       const embed = context.closest(REPOST_EMBEDDED_CONTEXT_SELECTOR);
-      if (context.closest('article') !== article || (embed && article.contains(embed))) return false;
+      if ((!redesigned && context.closest('article') !== article) || (embed && card.contains(embed))) return false;
       const label = (context.textContent || '').replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').trim();
-      return REPOST_SOCIAL_LABEL_RE.test(label);
+      return (redesigned && context.querySelector('[data-icon="icon-repost-fill"]')) || REPOST_SOCIAL_LABEL_RE.test(label);
     });
-    article.classList.toggle('BetterX-repost-hidden', Boolean(hasRepostContext));
+    card.classList.toggle('BetterX-repost-hidden', Boolean(hasRepostContext));
   }
 
   function syncRepostHidingRoot() {

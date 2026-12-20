@@ -163,6 +163,7 @@
   function syncMediaFlagsToPost(idStr) {
     if (!idStr) return;
     refreshDownloadArticlesForMedia(idStr);
+    refreshWaitingAgeMedia(idStr);
     const post = getPostById(idStr);
     if (!post) return;
     const reg = getRegistryEntry(mediaRegistry, idStr) || getRegistryEntry(cardRegistry, idStr);
@@ -846,12 +847,6 @@
   function harvestFollowingRelationship(obj) {
     if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return;
     const legacy = obj.legacy && typeof obj.legacy === 'object' ? obj.legacy : null;
-    const handle = safeString(
-      (legacy && legacy.screen_name) || obj.screen_name || obj.screenName || '',
-      30
-    ).replace(/^@+/, '').toLowerCase();
-    if (!/^[a-z0-9_]{1,15}$/.test(handle)) return;
-
     const perspectives = obj.relationship_perspectives && typeof obj.relationship_perspectives === 'object'
       ? obj.relationship_perspectives
       : null;
@@ -862,7 +857,8 @@
     ];
     const following = candidates.find((value) => typeof value === 'boolean');
     if (typeof following !== 'boolean') return;
-    rememberFollowingRelation(handle, following);
+    const handle = extractScreenNameFromProfileNode(obj, obj.screenName);
+    if (handle) rememberFollowingRelation(handle, following);
   }
 
   function harvestNotificationRelationship(obj, accountToken = ensureNotificationAccount(), readRevision = accountToken.session?.stateRevision || 0, batch) {
@@ -1143,16 +1139,21 @@
   }
 
   // 从 GraphQL 响应中删除推广入口，交给 X 的虚拟列表重新排版；失败时一律返回原响应。
+  function adTimelineFilteringEnabled() {
+    return state.settings.hideAds || (!state.settingsLoaded && readSettingsMirror()?.hideAds === true);
+  }
+
   async function maybeStripPromotedAdsFromFetchResponse(response, url, pageWin) {
     try {
-      if (!state.settings.hideAds || !response?.ok || !response.body) return response;
+      if (!response?.ok || !response.body) return response;
       if (!isXApiResponse(response.url || url, AD_TIMELINE_API_RE)) return response;
+      if (!adTimelineFilteringEnabled()) return response;
       if (declaredResponseTooLarge((name) => response.headers.get(name))) return response;
       const contentType = response.headers.get('content-type');
       if (contentType && !/json/i.test(contentType)) return response;
 
       const text = await readAdTimelineText(response);
-      if (!state.settings.hideAds || !/"(?:promoted_metadata|promotedMetadata)"\s*:/.test(text)) return response;
+      if (!adTimelineFilteringEnabled() || !/"(?:promoted_metadata|promotedMetadata)"\s*:/.test(text)) return response;
       const payload = JSON.parse(text);
       if (!stripPromotedFromTimelinePayload(payload)) return response;
 
@@ -1225,7 +1226,7 @@
             } catch (e) {}
             try {
               // 广告过滤走网络层时，X 的虚拟列表不会为推广入口预留高度。
-              if (state && state.settings && state.settings.hideAds) {
+              if (adTimelineFilteringEnabled()) {
                 return p.then((res) => maybeStripPromotedAdsFromFetchResponse(res, reqUrl, pageWin));
               }
             } catch (e) {}

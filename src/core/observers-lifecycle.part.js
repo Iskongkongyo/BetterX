@@ -56,7 +56,7 @@
         collectArticlesFromRoot(root, articles);
         if (layoutEnhancementsActive()) {
           applyLayoutDomCleanup(root);
-          if (layoutRootAffectsStructure(root)) layoutNeedsFullRefresh = true;
+          if (layoutRootAffectsStructure(root) || layoutRootAddsFirstRedesignedPost(root)) layoutNeedsFullRefresh = true;
         }
       }
       pendingRoots.clear();
@@ -83,7 +83,10 @@
         flushPendingRoots();
       }, 100);
     };
-    const AUTHOR_LINKS_MUTATION_SELECTOR = `[data-testid="User-Name"], button[data-testid="caret"], ${AUTHOR_GROK_BUTTON}`;
+    const AUTHOR_LINKS_ARTICLE_SELECTOR = 'article[data-testid="tweet"], article[role="none"]';
+    const AUTHOR_LINKS_HEADER_SELECTOR = '[data-testid="User-Name"], [id$="-author"], a[id$="-time"]';
+    const AUTHOR_LINKS_MUTATION_SELECTOR = AUTHOR_LINKS_HEADER_SELECTOR + ', button[data-testid="caret"], '
+      + REDESIGNED_POST_MORE + ', ' + AUTHOR_GROK_BUTTON;
     const isBetterXAuthorLinksNode = (node) => Boolean(
       node && (
         node.id === 'BetterX-root'
@@ -106,11 +109,38 @@
           ? mutation.target
           : mutation.target && mutation.target.parentElement;
         if (mutationElement?.closest(POST_VIEW_COUNT_MARKER)) continue;
+        if (state.settings.mediaDownload && mutation.removedNodes?.length && mutationElement?.closest('article')) {
+          for (const node of mutation.removedNodes) {
+            if (node instanceof HTMLElement && (node.matches('article, ' + DOWNLOAD_MEDIA_SELECTOR)
+                || node.querySelector('article, ' + DOWNLOAD_MEDIA_SELECTOR))) {
+              pendingRoots.add(mutationElement);
+              break;
+            }
+          }
+        }
+        if (state.settings.bypassAgeRestriction && mutation.removedNodes?.length) {
+          const owner = mutationElement?.closest('article');
+          if (owner && (waitingAgeMedia.has(owner) || owner.querySelector('.BetterX-mask-hidden, .BetterX-unlocked'))) {
+            pendingRoots.add(owner);
+          }
+        }
         if (state.settings.postViewCountsEnabled && mutationElement?.closest('article')
             && (mutation.attributeName === 'href' || mutation.attributeName === 'data-testid' || mutation.removedNodes?.length)) {
           pendingRoots.add(mutationElement);
         }
         if (mutation.type === 'attributes' && mutation.attributeName !== 'href') {
+          if (mutation.attributeName === 'data-href' || mutation.attributeName === 'data-who-to-follow') {
+            if (mutationElement?.matches(REDESIGNED_POST_CARD)) pendingRoots.add(mutationElement);
+            if (state.settings.mediaDownload && mutationElement?.matches(EMBEDDED_POST_FRAME)) pendingRoots.add(mutationElement);
+            if (state.settings.hideAds && mutationElement
+                && (mutationElement.matches(PROMOTED_TREND_SELECTOR) || mutationElement.closest(PROMOTED_TREND_MARKED_SELECTOR))) {
+              sweepPromotedTrends(mutationElement);
+            }
+            if (dismissWidgetsActive()) {
+              const widgetRoot = mutationElement?.closest(DISMISS_WIDGET_MUTATION_SCOPE);
+              if (widgetRoot) pendingDismissRoots.add(widgetRoot);
+            }
+          }
           if (AI_SUBSCRIPTION_PROMO_STATE_ATTRIBUTES.includes(mutation.attributeName)) {
             if (mutationElement) sweepAiSubscriptionPromos(mutationElement);
             continue;
@@ -130,9 +160,15 @@
           if (article && isOwnPostMetadata(article, mutationElement)) pendingRoots.add(mutationElement);
         }
         if (state.settings.restoreMediaGrid && mutation.type === 'childList'
-            && mutationElement?.matches('[data-testid="ScrollSnap-List"]')) pendingRoots.add(mutationElement);
+            && mutationElement?.matches('[data-testid="ScrollSnap-List"], ' + REDESIGNED_MEDIA_LIST)) pendingRoots.add(mutationElement);
         if (state.settings.hideReposts && mutation.removedNodes?.length
-            && mutationElement?.closest('article.BetterX-repost-hidden')) pendingRoots.add(mutationElement);
+            && mutationElement?.closest('.BetterX-repost-hidden')) pendingRoots.add(mutationElement);
+        if ((mutation.attributeName === 'href' || mutation.removedNodes?.length) && mutationElement
+            && layoutEnhancementsActive() && state.settings.layoutCleanNavigation !== false
+            && (mutationElement.closest('.BetterX-layout-clean-hidden')
+              || mutationElement.matches('a[href*="/i/premium_sign_up"]'))) {
+          pendingRoots.add(mutationElement);
+        }
         if (state.settings.hideAds && mutationElement && (mutation.type === 'attributes' || mutation.removedNodes?.length)) {
           if (mutationElement.closest('article')) pendingRoots.add(mutationElement);
           if (mutationElement.closest(PROMOTED_TREND_MARKED_SELECTOR)
@@ -141,11 +177,11 @@
           }
         }
         if (state.settings.authorLinksEnabled) {
-          const tweetArticle = mutationElement?.closest?.('article[data-testid="tweet"]');
+          const tweetArticle = mutationElement?.closest?.(AUTHOR_LINKS_ARTICLE_SELECTOR);
           if (tweetArticle && !isBetterXAuthorLinksNode(mutationElement)) {
             if (mutation.type === 'attributes') {
               // 虚拟列表会复用 article 节点：作者链接变了就要重新评估首页缓存按钮。
-              if (mutationElement.closest('[data-testid="User-Name"]')) {
+              if (mutationElement.closest(AUTHOR_LINKS_HEADER_SELECTOR)) {
                 invalidateHomeAuthorLinksArticle(tweetArticle);
                 pendingRoots.add(mutationElement);
               } else if (!homeAuthorLinksActive()) {
@@ -153,7 +189,7 @@
               }
             } else if (mutation.type === 'childList') {
               // React 虚拟列表或分步渲染可能通过 childList 替换/补全作者节点，不能只在 href 属性变化时才清除 none。
-              const affectsHeader = Boolean(mutationElement.closest('[data-testid="User-Name"]'))
+              const affectsHeader = Boolean(mutationElement.closest(AUTHOR_LINKS_HEADER_SELECTOR))
                 || [...mutation.addedNodes].some(nodeAffectsAuthorLinks)
                 || [...mutation.removedNodes].some(nodeAffectsAuthorLinks);
               if (affectsHeader) {
@@ -185,8 +221,8 @@
           if (node.id === 'BetterX-root' || node.closest && node.closest('#BetterX-root')) continue;
           if (node.closest?.('.BetterX-author-links, ' + POST_VIEW_COUNT_MARKER)) continue;
           if (state.settings.authorLinksEnabled && !isBetterXAuthorLinksNode(node)) {
-            if (node.matches('article[data-testid="tweet"]')) invalidateHomeAuthorLinksArticle(node);
-            else node.querySelectorAll?.('article[data-testid="tweet"]').forEach(invalidateHomeAuthorLinksArticle);
+            if (node.matches(AUTHOR_LINKS_ARTICLE_SELECTOR)) invalidateHomeAuthorLinksArticle(node);
+            else node.querySelectorAll?.(AUTHOR_LINKS_ARTICLE_SELECTOR).forEach(invalidateHomeAuthorLinksArticle);
           }
           dismissLoggedOutPostObstructions(node);
           if (state.settings.hideAds) sweepStandaloneAds(node);
@@ -221,6 +257,10 @@
         if (layoutChanged && anchors) stabilizeAdultSpamScroll(anchors);
       }
       if (hadRemoval) {
+        for (const article of waitingAgeMedia.keys()) {
+          if (!article.isConnected) waitingAgeMedia.delete(article);
+        }
+        if (state.settings.hideAds) pruneVirtualAdLists();
         throttledDisappear();
         if (adultSpamFilteringEnabled()) throttledAdultSpamCount();
       }
@@ -230,7 +270,7 @@
     });
     // X 是 SPA，主时间线容器会被整体替换；保留 body 作为稳定根节点，但把重活批量延后并按 article 去重。
     state.observer.observe(document.body, { childList: true, subtree: true, characterData: true,
-      attributes: true, attributeFilter: ['href', 'src', 'poster', 'data-testid', ...AI_SUBSCRIPTION_PROMO_STATE_ATTRIBUTES] });
+      attributes: true, attributeFilter: ['href', 'data-href', 'data-who-to-follow', 'src', 'poster', 'data-testid', ...AI_SUBSCRIPTION_PROMO_STATE_ATTRIBUTES] });
   }
 
   function stopCleanupTimer() {

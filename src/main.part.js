@@ -79,7 +79,7 @@
     }, 100);
   }
 
-  // document-start 先改写当前 URL，让 X 首次启动时直接读取目标页签，避免黑色开屏。
+  // document-start 在需要时加载目标页签，确保 URL 与 X 的初始页面数据一致。
   redirectBareProfileToPreferredView();
   installProfileDefaultViewLinkRewrite();
   registerMenuCommands();

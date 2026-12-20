@@ -15,7 +15,7 @@ const script = instrumentUserscript(`
   createUI, installStyles, togglePanel, refreshUI, dispatchPanelAction, rebuildPostIndex,
   dbGetPost, dbDeletePost, markPostViewed, deletePost, recordDownloadedPost, openDb, dbPutPost, dbGetAllPosts, dbDeleteMany, dbGetSetting, dbPutSetting, scheduleCrossTabReload, flushCrossTabReload,
   captureArticle, findStatusArticle, getStatusLink, getAdultSpamInput, backupAll, importPosts, closeBetterXDialog,
-  startObserver, scanArticles, installNavigationListener, isSafeRegexSource, keywordRuleMatches,
+  startObserver, scanArticles, installNavigationListener, installProfileDefaultViewLinkRewrite, isSafeRegexSource, keywordRuleMatches,
   harvestXhrResponse, drainNetworkHarvestQueue,
   refreshAuthorLinks, resetAuthorLinksView,
   setPanelView, applySettingsSnapshot, renderNotificationSubscriptions, notificationSubscriptions,
@@ -24,7 +24,8 @@ const script = instrumentUserscript(`
   ensureNotificationAccount, restoreNotificationAccounts, scheduleNotificationSubscriptionsPersist, installNotificationAccountTracking,
   rememberNotificationSubscription, toggleNotificationSubscriptionPinned, removeRememberedNotificationSubscription,
   syncNotificationSubscriptions, updateNotificationSubscription, flushNotificationAccountPersistence,
-  setSettingsPartial, applyAdultSpamFiltering,
+  setSettingsPartial, applyAdultSpamFiltering, harvestFollowingRelationship, scoreAdultSpam,
+  unlockAgeRestricted, applyAgeBypass, waitingAgeMedia,
   applyDismissWidgetHiding,
   repositionBadge, refreshDownloadUi, toggleDownloadPopover, downloadJobs,
   registerMedia, extractMediaFromTweetDetail, injectDownloadButtons, handleDownloadClick, closeDownloadMediaPicker,
@@ -57,12 +58,18 @@ const script = instrumentUserscript(`
 `, `download = (filename, blob) => globalThis.__downloads.push({filename, blob});
 if(globalThis.__notificationViewerOverride!==undefined)getCurrentViewerId=()=>globalThis.__notificationViewerOverride;`);
 const fixture = await readFile(new URL('./fixtures/critical-fixes.browser.js', import.meta.url), 'utf8');
+const probeSource = await readFile(new URL('../BetterX-compat-probe.user.js', import.meta.url), 'utf8');
+const probeFixture = await readFile(new URL('./fixtures/compat-probe.browser.js', import.meta.url), 'utf8');
 const downloadFixture = await readFile(new URL('./fixtures/download-selection.browser.js', import.meta.url), 'utf8');
 const screenshotFixture = await readFile(new URL('./fixtures/post-screenshot.browser.js', import.meta.url), 'utf8');
 const dismissFixture = await readFile(new URL('./fixtures/dismiss-widgets.browser.js', import.meta.url), 'utf8');
 const authorFixture = await readFile(new URL('./fixtures/author-links.browser.js', import.meta.url), 'utf8');
 const badgeStartupFixture = await readFile(new URL('./fixtures/badge-startup.browser.js', import.meta.url), 'utf8');
 const badgeStartupScript = instrumentUserscript('boot', 'openDb=()=>new Promise(()=>{});');
+const nativeProfileScript = instrumentUserscript('redirectBareProfileToPreferredView', `
+state.settingsLoaded = true;
+state.settings.profileDefaultView = 'video';
+`);
 const notificationFixture = await readFile(new URL('./fixtures/notification-sync.browser.js', import.meta.url), 'utf8');
 const reconcileFixture = await readFile(new URL('./fixtures/notification-reconcile.browser.js', import.meta.url), 'utf8');
 const accountFixture = await readFile(new URL('./fixtures/notification-accounts.browser.js', import.meta.url), 'utf8');
@@ -79,6 +86,20 @@ window.alert=message=>__alerts.push(message);window.confirm=()=>{__confirmCount+
 addEventListener('error',event=>__browserErrors.push(String(event.error||event.message)));addEventListener('unhandledrejection',event=>__browserErrors.push(String(event.reason)));
 </script><script src="/userscript.js"></script><body><main role="main"><div data-testid="primaryColumn"></div></main><pre id="results">RUNNING</pre><script src="/download-fixture.js"></script><script src="/screenshot-fixture.js"></script><script src="/dismiss-fixture.js"></script><script src="/author-fixture.js"></script><script src="/badge-startup-fixture.js"></script><script src="/notification-fixture.js"></script><script src="/reconcile-fixture.js"></script><script src="/account-fixture.js"></script><script src="/fixture.js"></script></body></html>`;
 const server = createServer((req, res) => {
+  if (req.url === '/nativeprofile' || req.url === '/nativeprofile/media?filter=video') {
+    res.setHeader('content-type', 'text/html; charset=utf-8');
+    if (req.url === '/nativeprofile') {
+      res.end('<!doctype html><script src="/native-profile.js"></script><script>history.replaceState({page:"original profile"}, "", location.href); __test.redirectBareProfileToPreferredView();</script>');
+    } else {
+      res.end('<!doctype html><body data-native-profile="ready">Video profile</body>');
+    }
+    return;
+  }
+  if (req.url === '/native-profile.js') {
+    res.setHeader('content-type', 'application/javascript; charset=utf-8');
+    res.end(nativeProfileScript);
+    return;
+  }
   const body = req.url === '/userscript.js' ? script : req.url?.startsWith('/account-frame.html?') ? accountFrameHtml : req.url === '/fixture.js' ? fixture : req.url === '/download-fixture.js' ? downloadFixture : req.url === '/screenshot-fixture.js' ? screenshotFixture : req.url === '/dismiss-fixture.js' ? dismissFixture : req.url === '/author-fixture.js' ? authorFixture : req.url === '/badge-startup-fixture.js' ? badgeStartupFixture : req.url === '/badge-startup.js' ? badgeStartupScript : req.url === '/notification-fixture.js' ? notificationFixture : req.url === '/reconcile-fixture.js' ? reconcileFixture : req.url === '/account-fixture.js' ? accountFixture : html;
   res.setHeader('content-type', req.url?.endsWith('.js') ? 'application/javascript; charset=utf-8' : 'text/html; charset=utf-8');
   res.end(body);
@@ -137,9 +158,10 @@ try {
   await send('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/` });
   let results;
   let hoveredAuthorLinks = false;
+  let profileClickSequence = 0;
   for (let attempt = 0; attempt < 300; attempt++) {
     const response = await send('Runtime.evaluate', {
-      expression: '({results:window.__browserResults,hoverPoint:window.__authorLinksHoverPoint})',returnByValue:true,
+      expression: '({results:window.__browserResults,hoverPoint:window.__authorLinksHoverPoint,profilePoint:window.__profileClickPoint})',returnByValue:true,
     });
     const snapshot = response.result?.value;
     results = snapshot?.results;
@@ -147,6 +169,13 @@ try {
     if (snapshot?.hoverPoint && !hoveredAuthorLinks) {
       hoveredAuthorLinks = true;
       await send('Input.dispatchMouseEvent',{type:'mouseMoved',...snapshot.hoverPoint});
+    }
+    if (snapshot?.profilePoint?.sequence > profileClickSequence) {
+      const { sequence, x, y } = snapshot.profilePoint;
+      profileClickSequence = sequence;
+      const click = { x, y, button: 'left', clickCount: 1 };
+      await send('Input.dispatchMouseEvent', { ...click, type: 'mousePressed', buttons: 1 });
+      await send('Input.dispatchMouseEvent', { ...click, type: 'mouseReleased', buttons: 0 });
     }
     await sleep(200);
   }
@@ -209,6 +238,38 @@ try {
     } catch(error) {results.push({name,passed:false,error:String(error.stack||error)});}
     finally {await send('Runtime.evaluate',{expression:'window.__nativeDownload?.cleanup()'});}
   }
+  for (const mobile of [false, true]) {
+    for (const detail of [false, true]) {
+      const name = `native ${mobile ? 'touch' : 'mouse'} opens every ${detail ? 'detail' : 'timeline'} grid photo`;
+      try {
+        await send('Emulation.setDeviceMetricsOverride', { width: mobile ? 390 : 1100, height: 844, deviceScaleFactor: 1, mobile });
+        await send('Emulation.setTouchEmulationEnabled', { enabled: mobile, maxTouchPoints: 1 });
+        await send('Emulation.setPageScaleFactor', { pageScaleFactor: 1 });
+        const setup = await send('Runtime.evaluate', {
+          expression: `window.__prepareNativeGridPreview(${detail})`, returnByValue: true,
+        });
+        assert.ok(!setup.exceptionDetails, JSON.stringify(setup.exceptionDetails));
+        const points = setup.result.value;
+        for (const { x, y, expected } of points) {
+          if (mobile) {
+            await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+            await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+          } else {
+            await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+            await send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1 });
+            await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: 1 });
+          }
+          const result = await send('Runtime.evaluate', { expression: 'window.__nativeGridPreview.takeEvents()', returnByValue: true });
+          assert.deepEqual(result.result.value, [expected], 'The image or its ALT button received the wrong native event');
+        }
+        results.push({ name, passed: true, clickTargets: points.length });
+      } catch (error) {
+        results.push({ name, passed: false, error: String(error.stack || error) });
+      } finally {
+        await send('Runtime.evaluate', { expression: 'window.__nativeGridPreview?.cleanup(); delete window.__nativeGridPreview;' });
+      }
+    }
+  }
   try {
     const setup=await send('Runtime.evaluate',{expression:'window.__prepareNativeMobileScreenshot()',returnByValue:true});
     assert.ok(!setup.exceptionDetails,JSON.stringify(setup.exceptionDetails));
@@ -225,8 +286,14 @@ try {
     results.push({name:'native mobile touch opens the roleless More sheet and saves a PNG',passed:true});
   }catch(error){results.push({name:'native mobile touch opens the roleless More sheet and saves a PNG',passed:false,error:String(error.stack||error)});}
   finally{await send('Runtime.evaluate',{expression:'window.__nativeMobileScreenshot?.cleanup()'});}
+  const probeCheck = await send('Runtime.evaluate', {
+    expression: `(${probeFixture})(${JSON.stringify(probeSource)})`,
+    awaitPromise: true, returnByValue: true,
+  });
+  assert.equal(probeCheck.result.value, true, probeCheck.exceptionDetails?.exception?.description);
+  results.push({ name: 'compatibility probe distinguishes layout changes, settings and masked reports', passed: true });
   console.log(JSON.stringify(results, null, 2));
-  assert.equal(results.length, 60);
+  assert.equal(results.length, 83);
   assert.ok(results.every(result => result.passed), 'One or more browser regressions failed');
   const errors = await send('Runtime.evaluate', { expression: 'window.__browserErrors', returnByValue: true });
   assert.deepEqual(errors.result.value, [], 'Browser emitted unexpected errors');

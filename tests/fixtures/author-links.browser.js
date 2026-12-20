@@ -345,6 +345,16 @@
       const savedHistoryState = history.state;
       const originalNow = Date.now;
       const route = () => location.pathname + location.search;
+      const host = document.createElement('main');
+      host.innerHTML = '<nav role="tablist"><a role="tab" href="/issuefive/media">Media</a></nav>';
+      host.querySelector('a').addEventListener('click', event => {
+        event.preventDefault();
+        history.pushState({ page: 'native Photos tab' }, '', event.currentTarget.href);
+      });
+      const waitForMedia = async () => {
+        for (let i = 0; i < 30 && route() !== '/issuefive/media'; i++) await sleep(50);
+        assert(route() === '/issuefive/media', 'A new profile visit should open the selected Photos tab');
+      };
       const traverse = (go) => new Promise((resolve, reject) => {
         const timer = setTimeout(() => {
           window.removeEventListener('popstate', onPop);
@@ -364,11 +374,13 @@
           ...previous, authorLinksEnabled: false, profileDefaultViewEnabled: true,
           profileDefaultView: 'photo', profilePostSort: 'recent',
         });
+        document.body.append(host);
         api.installNavigationListener();
+        api.installProfileDefaultViewLinkRewrite();
         history.replaceState(null, '', '/home');
         history.pushState({ page: 'fresh profile' }, '', '/issuefive');
-        assert(route() === '/issuefive/media?filter=photo', 'A new profile visit should open the selected Photos tab');
-        assert(history.state.page === 'fresh profile', 'Applying the default changed the site history state');
+        await waitForMedia();
+        assert(history.state.page === 'native Photos tab', 'The native target router state should be used');
 
         const posts = '/issuefive?sort=recent';
         const detail = '/another/status/7654321/photo/1';
@@ -388,12 +400,238 @@
         assert(route() === posts, 'Back from Home should restore the recorded Posts URL');
         await traverse(() => history.forward());
         history.pushState(null, '', '/issuefive');
-        assert(route() === '/issuefive/media?filter=photo', 'A new visit after leaving the profile should apply the default again');
+        await waitForMedia();
         return { nativeBackAndForward: true, detailClosePreservedTab: true, freshVisitAppliedDefault: true };
       } finally {
         Date.now = originalNow;
+        host.remove();
         api.applySettingsSnapshot(previous);
         history.replaceState(savedHistoryState, '', savedUrl);
+      }
+    });
+    await check('cached profile URLs apply defaults without opening menus and preserve the timeline entry', async () => {
+      const previous = { ...api.state.settings };
+      const savedUrl = location.href, savedState = history.state;
+      const host = document.createElement('main');
+      host.innerHTML = '<div data-fixture-timeline><article><a href="/menuprofile">Original post author</a></article></div><div role="tablist" hidden></div>';
+      const timeline = host.querySelector('[data-fixture-timeline]');
+      const tablist = host.querySelector('[role="tablist"]');
+      const menus = [];
+      let menuOpens = 0;
+      let highlightEntry = 'link';
+      let highlightClicks = 0;
+      const route = () => location.pathname + location.search;
+      const removeMenus = () => { while (menus.length) menus.pop().remove(); };
+      function nativeNavigate(url) {
+        removeMenus();
+        history.pushState({ route: url, idx: (history.state?.idx ?? 0) + 1 }, '', url);
+        renderTabs();
+      }
+      function makeMenu(trigger, choices) {
+        menuOpens++;
+        const menu = document.createElement('div');
+        menu.id = `${trigger.id}-popup`;
+        menu.setAttribute('role', 'menu');
+        menu.setAttribute('data-slot', 'xds-menu-content');
+        menu.setAttribute('aria-labelledby', trigger.id);
+        trigger.setAttribute('aria-expanded', 'true');
+        trigger.setAttribute('aria-controls', menu.id);
+        for (const [label, action, submenu] of choices) {
+          const item = document.createElement('div');
+          item.textContent = label;
+          item.tabIndex = -1;
+          item.setAttribute('role', submenu ? 'menuitem' : 'menuitemradio');
+          item.setAttribute('data-slot', 'xds-menu-radio-item');
+          if (submenu) { item.id = 'native-sort-trigger'; item.setAttribute('aria-haspopup', 'menu'); }
+          item.addEventListener('click', () => action(item));
+          menu.append(item);
+        }
+        document.body.append(menu);
+        menus.push(menu);
+        return menu;
+      }
+      function makeTab(label, id, selected, action) {
+        const tab = document.createElement('button');
+        tab.type = 'button';
+        tab.id = id;
+        tab.setAttribute('role', 'tab');
+        tab.setAttribute('aria-haspopup', 'menu');
+        tab.setAttribute('aria-selected', String(selected));
+        tab.innerHTML = `<span aria-hidden="true" style="visibility:hidden">${label}</span><span>${label}</span>`;
+        tab.addEventListener('click', () => action(tab));
+        return tab;
+      }
+      function renderTabs() {
+        const profile = location.pathname.startsWith('/menuprofile');
+        host.dataset.renderedRoute = route();
+        timeline.hidden = profile;
+        tablist.hidden = !profile;
+        tablist.replaceChildren();
+        if (!profile) return;
+        const media = location.pathname.endsWith('/media');
+        const filter = new URL(location.href).searchParams.get('filter');
+        const posts = makeTab(location.pathname.endsWith('/all') ? '全部' : '帖子', 'native-posts-tab', !media && !location.pathname.endsWith('/highlights'), trigger => {
+          makeMenu(trigger, [
+            ['全部', () => nativeNavigate('/menuprofile/all')],
+            ['帖子', () => nativeNavigate('/menuprofile')],
+            ['排序方式', item => makeMenu(item, [
+              ['最近', () => nativeNavigate(location.pathname)],
+              ['热门', () => nativeNavigate(location.pathname + '?sort=popular')],
+            ]), true],
+          ]);
+        });
+        const mediaTab = makeTab(media ? ({ video: '视频', live: '直播' }[filter] || '照片') : '媒体', 'native-media-tab', media, trigger => {
+          if (!media) { nativeNavigate('/menuprofile/media'); return; }
+          makeMenu(trigger, [
+            ['照片', () => nativeNavigate('/menuprofile/media')],
+            ['视频', () => nativeNavigate('/menuprofile/media?filter=video')],
+            ['直播', () => nativeNavigate('/menuprofile/media?filter=live')],
+          ]);
+        });
+        const tabLink = (url, label) => {
+          const link = document.createElement('a');
+          link.href = url; link.textContent = label; link.setAttribute('role', 'tab');
+          link.addEventListener('click', event => { event.preventDefault(); nativeNavigate(url); });
+          return link;
+        };
+        tablist.append(posts, tabLink('/menuprofile/with_replies', '回复'), tabLink('/menuprofile/reposts', '转帖'), mediaTab);
+        if (highlightEntry === 'link') tablist.append(tabLink('/menuprofile/highlights', '亮点'));
+        if (highlightEntry === 'button') {
+          const highlight = makeTab('亮点', 'native-highlight-tab', location.pathname.endsWith('/highlights'), () => {
+            highlightClicks++;
+            nativeNavigate('/menuprofile/highlights');
+          });
+          highlight.removeAttribute('aria-haspopup');
+          tablist.append(highlight);
+        }
+      }
+      const back = () => new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('No history traversal')), 3000);
+        window.addEventListener('popstate', () => { clearTimeout(timer); removeMenus(); renderTabs(); resolve(); }, { once: true });
+        history.back();
+      });
+      const waitFor = async expected => {
+        for (let i = 0; i < 60 && route() !== expected; i++) await sleep(50);
+        assert(route() === expected, `Native profile route was ${route()}, expected ${expected}`);
+      };
+      try {
+        document.body.append(host);
+        window.addEventListener('popstate', renderTabs);
+        timeline.querySelector('a').addEventListener('click', event => { event.preventDefault(); nativeNavigate('/menuprofile'); });
+        history.replaceState({ route: 'original timeline', idx: 10 }, '', '/home');
+        renderTabs();
+        for (const [view, sort, target, entry = 'link'] of [
+          ['video', 'recent', '/menuprofile/media?filter=video'], ['live', 'popular', '/menuprofile/media?filter=live'],
+          ['photo', 'recent', '/menuprofile/media'], ['all', 'popular', '/menuprofile/all?sort=popular'],
+          ['posts', 'popular', '/menuprofile?sort=popular'], ['highlights', 'recent', '/menuprofile/highlights'],
+          ['highlights', 'recent', '/menuprofile/highlights', 'button'],
+          ['highlights', 'popular', '/menuprofile/highlights?sort=popular', 'link'],
+          ['highlights', 'popular', '/menuprofile/highlights?sort=popular', 'button'],
+          ['highlights', 'popular', '/menuprofile/highlights?sort=popular', 'absent'],
+          ['all', 'recent', '/menuprofile/all'], ['posts', 'recent', '/menuprofile'],
+        ]) {
+          highlightEntry = entry;
+          api.applySettingsSnapshot({ ...previous, profileDefaultViewEnabled: true, profilePostSortEnabled: true, profileDefaultView: view, profilePostSort: sort });
+          timeline.querySelector('a').click();
+          const length = history.length;
+          await waitFor(target);
+          assert(host.dataset.renderedRoute === target, 'The router must receive the selected tab, even without a tab link');
+          assert(menuOpens === 0, 'The Posts or Media menu flashed during navigation');
+          assert(history.length === length && history.state.idx === 11, 'Automatic selection must replace the original profile entry');
+          await back();
+          assert(route() === '/home' && history.state.route === 'original timeline', 'One Back action must return to the timeline');
+          assert(host.querySelector('[data-fixture-timeline]') === timeline && !timeline.hidden && timeline.isConnected, 'The timeline DOM must survive the entire visit');
+        }
+        assert(highlightClicks === 1, 'The button-only Highlights tab must be accepted');
+      } finally {
+        window.removeEventListener('popstate', renderTabs);
+        removeMenus(); host.remove(); api.applySettingsSnapshot(previous); history.replaceState(savedState, '', savedUrl);
+      }
+    });
+    await check('cold profile visits wait for each account and keep the timeline on Back', async () => {
+      const previous = { ...api.state.settings };
+      const savedUrl = location.href, savedState = history.state;
+      const host = document.createElement('main');
+      host.style.cssText = 'position:fixed;top:100px;left:100px;z-index:2147483647;background:white';
+      host.innerHTML = '<article><a>Original post author</a></article><nav role="tablist"></nav><output></output>';
+      const author = host.querySelector('a');
+      const tabs = host.querySelector('nav');
+      const output = host.querySelector('output');
+      const unreadyVisits = [];
+      let requested, ready, nativeClicks = 0;
+      const render = () => {
+        const path = location.pathname + location.search;
+        if (path !== '/home' && path !== '/' + requested && requested !== ready) {
+          unreadyVisits.push(path);
+          output.textContent = '此账号不存在';
+        } else {
+          output.textContent = path;
+        }
+      };
+      try {
+        document.body.append(host);
+        history.replaceState({ route: 'kept timeline', idx: 10 }, '', '/home');
+        window.addEventListener('popstate', render);
+        author.addEventListener('click', event => {
+          event.preventDefault();
+          if (!event.isTrusted) return;
+          nativeClicks++;
+          history.pushState({ route: author.pathname, idx: 11 }, '', author.href);
+          render();
+        });
+        const cases = [
+          ['wxb_NB', 'video', '/media?filter=video'],
+          ['SecondUser', 'video', '/media?filter=video'],
+          ['Lovislexus', 'highlights', '/highlights?sort=popular'],
+        ];
+        for (const [handle, view, suffix] of cases) {
+          requested = handle;
+          api.applySettingsSnapshot({ ...previous, profileDefaultViewEnabled: true, profilePostSortEnabled: true,
+            profileDefaultView: view, profilePostSort: 'popular' });
+          const source = '/' + handle;
+          author.href = source;
+          const rect = author.getBoundingClientRect();
+          const sequence = nativeClicks + 1;
+          window.__profileClickPoint = { sequence, x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+          for (let i = 0; i < 100 && nativeClicks < sequence; i++) await sleep(40);
+          delete window.__profileClickPoint;
+          assert(nativeClicks === sequence && history.state.route === source, 'X must first open the original author link');
+          const length = history.length;
+          // Simulate a slow first visit. The preceding account's tabs stay mounted in the meantime.
+          await sleep(450);
+          assert(location.pathname === source && !unreadyVisits.length, 'A cold account was routed before its data arrived');
+          ready = handle;
+          tabs.innerHTML = '<button role="tab" aria-selected="true">帖子</button><a role="tab" href="' + source
+            + '/with_replies">回复</a><a role="tab" href="' + source + '/reposts">转帖</a><button role="tab">媒体</button>';
+          for (let i = 0; i < 50 && output.textContent !== source + suffix; i++) await sleep(30);
+          assert(output.textContent === source + suffix && !unreadyVisits.length, 'The ready profile must render its selected view');
+          assert(history.length === length && history.state.idx === 11, 'Tab selection added a history entry');
+          history.back();
+          for (let i = 0; i < 50 && location.pathname !== '/home'; i++) await sleep(30);
+          assert(location.pathname === '/home' && history.state.route === 'kept timeline' && author.isConnected,
+            'One Back action must restore the same timeline document');
+        }
+      } finally {
+        delete window.__profileClickPoint;
+        window.removeEventListener('popstate', render);
+        host.remove();
+        api.applySettingsSnapshot(previous);
+        history.replaceState(savedState, '', savedUrl);
+      }
+    });
+    await check('configured video profile loads a new document instead of fabricating a router entry', async () => {
+      const frame = document.createElement('iframe');
+      frame.src = '/nativeprofile';
+      frame.style.display = 'none';
+      try {
+        document.body.append(frame);
+        for (let i = 0; i < 100 && frame.contentDocument?.body?.dataset.nativeProfile !== 'ready'; i++) await sleep(30);
+        assert(frame.contentDocument?.body?.dataset.nativeProfile === 'ready', 'The media route never loaded its own document');
+        assert(frame.contentWindow.location.pathname + frame.contentWindow.location.search === '/nativeprofile/media?filter=video',
+          'The actual browser navigation did not apply the current video filter');
+        assert(frame.contentWindow.history.state === null, 'The preceding document router state must not be reused');
+      } finally {
+        frame.remove();
       }
     });
   };

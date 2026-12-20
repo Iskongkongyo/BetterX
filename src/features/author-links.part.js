@@ -9,7 +9,7 @@
   const AUTHOR_LINK_ICON_CACHE_TTL_MS = 365 * 24 * 60 * 60 * 1000;
   const AUTHOR_LINK_ICON_CACHE_LIMIT = 150;
   const AUTHOR_LINK_ICON_RETRY_MS = 30 * 1000;
-  const AUTHOR_GROK_BUTTON = 'button:is([aria-label*="Grok" i], [data-testid*="grok" i])';
+  const AUTHOR_GROK_BUTTON = 'button:is([aria-label*="Grok" i], [data-testid*="grok" i], :has([data-icon="icon-logo-grok"]))';
   const AUTHOR_LINK_SITE_LOGOS = [
     ['pixiv/0096FA', ['pixiv.net', 'pixiv.me', 'fanbox.cc']],
     ['sinaweibo/FF8200', ['weibo.com', 'weibo.cn', 'weibo.com.cn']],
@@ -371,13 +371,46 @@
     return links.length ? links : null;
   }
 
+  const REDESIGNED_POST_MORE = 'button[data-slot="xds-menu-trigger"][aria-haspopup="menu"]:has(use[href="#icon-more-dots-hor"], [data-icon="icon-more-dots-hor"])';
+
+  function getAuthorLinksHeader(article) {
+    return getRedesignedPostAuthor(article) || article.querySelector('[data-testid="User-Name"]') || getRedesignedDetailPostAuthor(article);
+  }
+
+  function getAuthorLinksCaret(article) {
+    if (getRedesignedPostTimeLink(article) || getRedesignedDetailPostLink(article)) {
+      return getPostElements(article, REDESIGNED_POST_MORE).find(button => isOwnPostMetadata(article, button)) || null;
+    }
+    return article.querySelector('button[data-testid="caret"]');
+  }
+
+  function getAuthorLinksArticles(photo) {
+    const scope = photo ? ':is(#layers, [role="dialog"])' : '[data-testid="primaryColumn"]';
+    const articles = new Set(document.querySelectorAll(scope + ' article[data-testid="tweet"]'));
+    const redesignedScope = photo ? scope : 'main';
+    for (const link of document.querySelectorAll(redesignedScope + ' ' + REDESIGNED_POST_CARD + ' a[id$="-time"]')) {
+      const article = link.closest('article');
+      if (article && getRedesignedPostLabel(link.closest(REDESIGNED_POST_CARD), '-time') === link) articles.add(article);
+    }
+    if (extractStatusIdFromUrl(location.pathname)) {
+      for (const link of document.querySelectorAll(redesignedScope + ' article a[aria-current="page"][data-base-ui-tooltip-trigger][href*="/status/"]')) {
+        const article = link.closest('article');
+        if (article && getRedesignedDetailPostLink(article) === link) articles.add(article);
+      }
+    }
+    return articles;
+  }
+
   function isAuthorLinksCaret(caret, screenName, statusId, photo) {
-    const article = caret?.closest('article[data-testid="tweet"]');
+    const article = caret?.closest('article');
     if (!article?.isConnected || !caret.isConnected || caret.closest('[hidden], [aria-hidden="true"]')) return false;
-    const scope = photo ? '#layers, [role="dialog"]' : '[data-testid="primaryColumn"]';
+    const legacy = caret.closest('article[data-testid="tweet"]') === article;
+    const scope = photo ? '#layers, [role="dialog"]' : legacy ? '[data-testid="primaryColumn"]' : 'main';
     if (!article.closest(scope) || (!photo && article.closest('#layers, [role="dialog"]'))) return false;
-    const header = article.querySelector('[data-testid="User-Name"]');
+    const header = getAuthorLinksHeader(article);
     if (getHeaderAuthorName(header) !== screenName) return false;
+    if (!legacy) return getAuthorLinksCaret(article) === caret
+      && extractStatusIdFromUrl((getRedesignedPostTimeLink(article) || getRedesignedDetailPostLink(article))?.href) === statusId;
     const timestamp = header.querySelector('a[href*="/status/"]');
     if (timestamp) return extractStatusIdFromUrl(timestamp.href) === statusId;
     const permalink = 'a[href$="/status/' + statusId + '"], a[href*="/status/' + statusId + '?"], a[href*="/status/' + statusId + '/photo/"]';
@@ -385,9 +418,8 @@
   }
 
   function findAuthorLinksCaret(screenName, statusId, photo) {
-    const scope = photo ? ':is(#layers, [role="dialog"])' : '[data-testid="primaryColumn"]';
-    for (const article of document.querySelectorAll(scope + ' article[data-testid="tweet"]')) {
-      const caret = article.querySelector('button[data-testid="caret"]');
+    for (const article of getAuthorLinksArticles(photo)) {
+      const caret = getAuthorLinksCaret(article);
       if (isAuthorLinksCaret(caret, screenName, statusId, photo)) return caret;
     }
     return null;
@@ -395,7 +427,7 @@
 
   function getAuthorLinksSlot(caret) {
     const article = caret.closest('article');
-    const name = article.querySelector('[data-testid="User-Name"]');
+    const name = getAuthorLinksHeader(article);
     let actionSlot = caret;
     // 点菜单内部也有横排容器，真正的操作栏在这些容器之外。
     for (let slot = caret; slot.parentElement !== article; slot = slot.parentElement) {
@@ -564,7 +596,7 @@
   }
 
   function getArticleAuthorName(article) {
-    return getHeaderAuthorName(article.querySelector('[data-testid="User-Name"]'));
+    return getHeaderAuthorName(getAuthorLinksHeader(article));
   }
 
   function removeHomeAuthorLinks() {
@@ -576,7 +608,7 @@
   // 首页只消费本地缓存：未缓存作者保持静默，避免滚动时向 X 发起成片请求触发限流。
   function refreshHomeAuthorLinks() {
     if (!homeAuthorLinksActive()) { removeHomeAuthorLinks(); return; }
-    for (const article of document.querySelectorAll('[data-testid="primaryColumn"] article[data-testid="tweet"]')) {
+    for (const article of getAuthorLinksArticles(false)) {
       if (!article.isConnected || article.closest('#layers, [role="dialog"]')) continue;
       // 仅在缓存版本与本节点判定版本一致时跳过；返回首页或缓存更新后自动重评。
       if (article.dataset.betterxAuthorLinks === 'none') {
@@ -584,7 +616,7 @@
         delete article.dataset.betterxAuthorLinks;
       }
       const existing = article.querySelector('.BetterX-author-links');
-      const caret = article.querySelector('button[data-testid="caret"]');
+      const caret = getAuthorLinksCaret(article);
       if (!caret || caret.closest('[hidden], [aria-hidden="true"]')) {
         existing?.remove();
         continue;

@@ -193,9 +193,15 @@
     // 同一 article 内的引用卡片也参与判定，独立的内嵌 article 由观察器分别处理。
     const fullText = (extractText(article) || '').trim();
     const text = fullText.slice(0, 2500);
-    const [socialContextEl] = getPostElements(article, '[data-testid="socialContext"]');
-    const repostContext = (socialContextEl?.innerText || '').trim().slice(0, 300);
-    const isRepost = ADULT_SPAM_REPOST_CONTEXT_RE.test(repostContext);
+    // 新版转帖标记在外层 article，正文与作者在内层。引用卡片不能继承外层的转帖人。
+    const card = article.closest?.(REDESIGNED_POST_CARD);
+    const social = getRedesignedPostLabel(card, '-social');
+    const ownsSocial = social && (social.closest('article') === article
+      || getRedesignedPostLabel(card, '-author')?.closest('article') === article);
+    const socialContextEl = ownsSocial ? social : getPostElements(article, '[data-testid="socialContext"]')[0];
+    const repostContext = (socialContextEl?.innerText || socialContextEl?.textContent || '').trim().slice(0, 300);
+    const isRepost = ADULT_SPAM_REPOST_CONTEXT_RE.test(repostContext)
+      || Boolean(ownsSocial && social.querySelector('[data-icon="icon-repost-fill"]'));
     let reposterUsername = '';
     if (isRepost && socialContextEl) {
       // X 通常把 socialContext 的 span 放在转发者链接内部，链接不是它的子节点。
@@ -217,7 +223,8 @@
     }).length;
     const mentionCount = (text.match(/@[a-z0-9_]{1,15}/gi) || []).length;
     const hasMedia = getPostElements(article, 'video, [data-testid="tweetPhoto"], img[src*="pbs.twimg.com/media"]').length > 0;
-    const isFollowingTimeline = getCurrentSourceInfo().type === 'following';
+    const isFollowingTimeline = getCurrentSourceInfo().type === 'following'
+      && !article.closest?.('[id$="-attachments"], [data-testid="quoteTweet"], [data-testid="quoteTweetContainer"]');
     if (isFollowingTimeline) {
       if (isRepost && reposterUsername) rememberFollowingRelation(reposterUsername, true);
       else if (!isRepost && username) rememberFollowingRelation(username, true);

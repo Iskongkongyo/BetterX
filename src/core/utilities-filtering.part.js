@@ -454,6 +454,57 @@
   }
 
   // ── 帖子内容提取 ──────────────────────────────────────────────────
+  const REDESIGNED_POST_CARD = '[role="article"][data-href*="/status/"][aria-labelledby]';
+  const EMBEDDED_POST_FRAME = '[data-slot="embedded-tweet-frame"], [role="link"].embedded-tweet, '
+    + '[role="link"][data-href*="/status/"], [data-testid="quoteTweet"], [data-testid="quoteTweetContainer"]';
+
+  function getRedesignedPostLabel(card, suffix) {
+    const labelId = card?.getAttribute('aria-labelledby')?.split(/\s+/).find(id => id.endsWith(suffix));
+    const label = labelId && card.ownerDocument.getElementById(labelId);
+    return label && label.closest(REDESIGNED_POST_CARD) === card ? label : null;
+  }
+
+  function getRedesignedPostTimeLink(article, requireMatchingId = true) {
+    const card = article.closest?.(REDESIGNED_POST_CARD);
+    const link = getRedesignedPostLabel(card, '-time');
+    if (!link?.matches('a[href*="/status/"]') || !isOwnPostMetadata(article, link)) return null;
+    if (!requireMatchingId) return link;
+    const id = extractStatusIdFromUrl(link.getAttribute('href'));
+    return id && id === extractStatusIdFromUrl(card.getAttribute('data-href')) ? link : null;
+  }
+
+  function getRedesignedPostAuthor(article) {
+    const header = getRedesignedPostLabel(article.closest?.(REDESIGNED_POST_CARD), '-author');
+    return header && isOwnPostMetadata(article, header) ? header : null;
+  }
+
+  function getRedesignedDetailPostLink(article) {
+    // 新版详情页焦点帖没有时间线外壳；其原生时间链接会标记为当前页面。
+    const statusId = extractStatusIdFromUrl(location.pathname);
+    if (!statusId || !article?.querySelectorAll || article.closest?.(REDESIGNED_POST_CARD)) return null;
+    return getPostElements(article, 'a[aria-current="page"][data-base-ui-tooltip-trigger][href*="/status/"]')
+      .find(link => {
+        const href = link.getAttribute('href');
+        return /\/status\/\d+\/?(?:[?#]|$)/.test(href) && extractStatusIdFromUrl(href) === statusId
+          && isOwnPostMetadata(article, link);
+      }) || null;
+  }
+
+  function getRedesignedDetailPostAuthor(article) {
+    const permalink = getRedesignedDetailPostLink(article);
+    if (!permalink) return null;
+    const handle = permalink.pathname.split('/')[1]?.toLowerCase();
+    const avatar = getPostElements(article, '[data-post-avatar]')[0];
+    // 只从焦点帖头像附近寻找同一作者的文字链接，避免认领正文中的提及或回复编辑器。
+    for (let region = avatar?.parentElement; region && region !== article; region = region.parentElement) {
+      const link = getPostElements(article, 'a[href]', region).find(element =>
+        element.pathname.toLowerCase().replace(/\/$/, '') === '/' + handle
+        && element.textContent.trim() && !element.closest('form') && isOwnPostMetadata(article, element));
+      if (link) return link.parentElement;
+    }
+    return null;
+  }
+
   function getPostElements(article, selector, root = article) {
     return [...root.querySelectorAll(selector)].filter((element) => element.closest('article') === article);
   }
@@ -468,11 +519,19 @@
 
   function isOwnPostMetadata(article, element) {
     if (element.closest('article') !== article) return false;
-    const embedded = element.closest('[data-testid="tweetText"], [data-testid="quoteTweet"], [data-testid="quoteTweetContainer"], [data-testid="twitterArticleReadView"], blockquote');
+    const embedded = element.closest(EMBEDDED_POST_FRAME + ', [data-testid="tweetText"], [data-testid="twitterArticleReadView"], blockquote');
     return !embedded || !article.contains(embedded);
   }
 
   function findPostPermalink(article) {
+    // 新版复用卡片时，外壳和时间链接可能分两步更新。
+    const redesigned = getRedesignedPostTimeLink(article, false);
+    if (redesigned) {
+      return getRedesignedPostTimeLink(article)
+        ? { href: redesigned.getAttribute('href'), time: redesigned.querySelector('time') } : null;
+    }
+    const detail = getRedesignedDetailPostLink(article);
+    if (detail) return { href: detail.getAttribute('href'), time: detail.querySelector('time') };
     let plainHref, firstHref;
     for (const anchor of article.querySelectorAll('a[href*="/status/"]')) {
       const href = anchor.getAttribute('href');
@@ -549,6 +608,8 @@
   function extractAuthor(article, statusUrl) {
     const userNameNode = [...article.querySelectorAll('[data-testid="User-Name"]')]
       .find((node) => isOwnPostMetadata(article, node))
+      || getRedesignedPostAuthor(article)
+      || getRedesignedDetailPostAuthor(article)
       || [...article.querySelectorAll('div[dir="ltr"] span')].find((node) => isOwnPostMetadata(article, node));
     const nameLink = userNameNode?.querySelector('a[role="link"], a[href^="/"]');
     const profileHandle = (nameLink?.getAttribute('href') || '').match(/^\/([a-z0-9_]{1,15})\/?(?:[?#]|$)/i)?.[1];
@@ -580,7 +641,8 @@
 
     const timeNode = [...(userNameNode?.querySelectorAll('time') || [])]
       .find((node) => isOwnPostMetadata(article, node))
-      || [...article.querySelectorAll('time')].find((node) => isOwnPostMetadata(article, node));
+      || [...article.querySelectorAll('time')].find((node) => isOwnPostMetadata(article, node))
+      || getRedesignedPostTimeLink(article) || getRedesignedDetailPostLink(article);
     const rawTimeLabel = (timeNode?.innerText || timeNode?.textContent || '').trim();
 
     return cleanAuthorInfo(rawDisplayName, username, rawTimeLabel);
@@ -591,8 +653,9 @@
     const nodes = getPostElements(article, '[data-testid="tweetText"]');
     let merged = nodes.map((node) => getPostElementText(node).trim()).filter(Boolean).join('\n');
     if (!merged) {
-      const [langNode] = getPostElements(article, 'div[lang]');
-      merged = getPostElementText(langNode).trim();
+      const text = getRedesignedPostLabel(article.closest?.(REDESIGNED_POST_CARD), '-text');
+      const body = text?.closest('article') === article ? text : getPostElements(article, 'div[lang]')[0];
+      merged = getPostElementText(body).trim();
     }
     return (merged || '').slice(0, MAX_CAPTURED_POST_TEXT_LENGTH);
   }

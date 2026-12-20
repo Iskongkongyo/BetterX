@@ -138,7 +138,7 @@ assert.ok(!controlClasses.has('floating'));
 placementApi.placeDownloadControls(article, controls);
 assert.equal(row.insertCount, 1, '重复扫描时不应重新插入按钮，以免悬停闪烁或点击丢失');
 
-const buttonRenderStart = source.indexOf('  function renderDownloadButtonContent');
+const buttonRenderStart = source.indexOf('  const DOWNLOAD_ARROW_ICON');
 const buttonRenderEnd = source.indexOf('  function renderDownloadTaskPopover', buttonRenderStart);
 assert.ok(buttonRenderStart >= 0 && buttonRenderEnd > buttonRenderStart, '找不到下载按钮内容渲染函数');
 const renderDownloadButtonContent = vm.runInNewContext(`(() => {
@@ -154,7 +154,8 @@ const button = {
 };
 renderDownloadButtonContent(button, '⬇');
 const idleIcon = currentContent;
-assert.deepEqual(idleIcon, { text: '⬇' });
+assert.match(idleIcon.html, /<svg class="BetterX-download-arrow"[^>]*fill="currentColor"/);
+assert.match(idleIcon.html, /<path d="M9 3h6v10h5l-8 8-8-8h5z"/);
 for (let i = 0; i < 100; i++) renderDownloadButtonContent(button, '⬇');
 assert.equal(currentContent, idleIcon, '反复刷新时不应替换图标，否则鼠标点击可能丢失');
 assert.equal(replacementCount, 1);
@@ -185,6 +186,9 @@ const clickContext = {
   isActiveDownloadJob: () => false, isDownloadedPostRecorded: () => true,
   uiConfirm: () => { confirmationCount++; return true; },
   collectDownloadItems: () => [{ url: 'https://video.twimg.com/example.mp4', ext: 'mp4' }],
+  getDownloadSources: (article, id) => [{ article, id }],
+  collectThreadDownloadItems: sources => clickContext.collectDownloadItems(sources[0].article, sources[0].id),
+  downloadSourcesStillMatch: sources => sources[0].id === clickContext.getDownloadPostIdentity(sources[0].article).id,
   needsOnDemandVideoLookup: () => true,
   findInlineQuoteVideoCard: () => null,
   requestTweetDetailMedia: () => { lookupCount++; return new Promise((resolve) => { finishLookup = resolve; }); },

@@ -274,6 +274,7 @@
                 <option value="highlights">亮点</option>
                 <option value="video">视频</option>
                 <option value="photo">图片</option>
+                <option value="live">直播</option>
               </select>
             </div>
             <div class="BetterX-adv-label">进入用户主页时自动切换到所选页签；帖子详情、回复和关注者页面不受影响。</div>
@@ -284,7 +285,7 @@
                 <option value="popular">热门</option>
               </select>
             </div>
-            <div class="BetterX-adv-label">选择“热门”时，会使用 X 的热门排序；视频和图片页不受影响。</div>
+            <div class="BetterX-adv-label">选择“热门”时，会使用 X 的热门排序；图片、视频和直播页不受影响。</div>
           </div>
         </details>
         <details class="BetterX-advanced BetterX-settings-card">
@@ -355,7 +356,7 @@
     downloadPill.setAttribute('aria-label', uiText('查看下载任务'));
     downloadPill.title = uiText('查看下载任务');
     downloadPill.innerHTML = `
-      <span class="BetterX-download-pill-icon" aria-hidden="true">⬇</span>
+      <span class="BetterX-download-pill-icon" aria-hidden="true">${DOWNLOAD_ARROW_ICON}</span>
       <span class="BetterX-download-pill-label"></span>
       <span class="BetterX-download-pill-count" hidden></span>
     `;

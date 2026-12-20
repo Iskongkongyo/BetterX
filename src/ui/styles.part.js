@@ -10,11 +10,21 @@
       + ' [aria-label="解释这个帖子"], [aria-label="Explain this post" i])';
     const postActionBarWithGrok = 'article [role="group"]:has([data-testid="reply"], [data-engagement-action="reply"])'
       + ':has(' + explainPostButton + '):not(:has(article, [role="group"]))';
-    const visiblePostAction = postActionBarWithGrok + ' > :not([hidden], [aria-hidden="true"])';
+    const postActionBar = ':is(' + postActionBarWithGrok
+      + ', article [role="group"]:has(> [data-engagement-action="reply"]):has(> [data-engagement-action="like"])'
+      + ':has(> .BetterX-post-view-count, > .BetterX-download-controls))';
+    const visiblePostAction = postActionBar + ' > :not([hidden], [aria-hidden="true"])';
     const countedPostAction = ':is(.BetterX-post-view-count, a[href*="/analytics"],'
       + ' [data-testid="reply"], [data-testid="retweet"], [data-testid="unretweet"],'
       + ' [data-testid="like"], [data-testid="unlike"], [data-testid="analytics"], [data-testid="viewCount"],'
       + ' [data-engagement-action="reply"], [data-engagement-action="retweet"], [data-engagement-action="like"])';
+    const mediaGrid = 'article :is(nav.BetterX-media-grid [data-testid="ScrollSnap-List"], .BetterX-redesigned-media-grid)';
+    const gridTile = mediaGrid + ' > :is([role="presentation"], .BetterX-redesigned-media-grid > div)';
+    const gridOverflow = 'html.BetterX-media-grid-enabled ' + mediaGrid + ' > [data-betterx-media-grid-overflow]';
+    const redesignedCarousel = 'article .BetterX-redesigned-media-grid-frame [class~="group/slides"]';
+    const redesignedGridTile = 'article .BetterX-redesigned-media-grid > div';
+    const photoLabelOverlay = redesignedGridTile
+      + ' > div:has(> div > a[data-engagement-action="media"][href*="/photo/"]) > div[class~="absolute"]:not(:has(a[data-engagement-action="media"]))';
     addStyle(`
       #BetterX-root {
         position: fixed; display: flex; left: 16px; bottom: 16px; z-index: 2147483000;
@@ -99,9 +109,17 @@
       #BetterX-root.BetterX-mobile.BetterX-mobile-badge-inactive #BetterX-download-pill { pointer-events: none; }
 
       /* X 2026 的多媒体正文轮播恢复为传统网格；类名仅由脚本加到含 2+ 项媒体的轮播。 */
-      article .BetterX-media-grid-box {
+      article .BetterX-media-grid-box, article .BetterX-redesigned-media-grid-frame {
         padding-bottom: 0 !important; height: auto !important; min-height: 0 !important;
       }
+      article .BetterX-redesigned-media-grid-frame > div {
+        position: relative !important; inset: auto !important;
+      }
+      ${redesignedCarousel},
+      ${redesignedCarousel} > div:has(> .BetterX-redesigned-media-grid) {
+        width: 100% !important; height: auto !important; margin-inline: 0 !important;
+      }
+      ${redesignedCarousel} > div:not(:has(> .BetterX-redesigned-media-grid)) { display: none !important; }
       article nav.BetterX-media-grid {
         position: relative !important; inset: auto !important; width: 100% !important;
         height: auto !important; overflow: visible !important;
@@ -111,41 +129,48 @@
       article nav.BetterX-media-grid [data-testid="ScrollSnap-SwipeableList"] {
         width: 100% !important; height: auto !important; overflow: visible !important;
       }
-      article nav.BetterX-media-grid [data-testid="ScrollSnap-List"] {
+      ${mediaGrid} {
         display: grid !important; width: 100% !important; height: auto !important;
         grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px;
         margin: 0 !important; padding: 0 !important; overflow: hidden !important;
         border-radius: 16px; scroll-snap-type: none !important;
       }
-      article nav.BetterX-media-grid-count-2 [data-testid="ScrollSnap-List"] {
+      article nav.BetterX-media-grid-count-2 [data-testid="ScrollSnap-List"],
+      article .BetterX-redesigned-media-grid.BetterX-media-grid-count-2 {
         grid-template-rows: minmax(0, 1fr); aspect-ratio: 16 / 9;
       }
       article nav.BetterX-media-grid-count-3 [data-testid="ScrollSnap-List"],
-      article nav.BetterX-media-grid-count-4 [data-testid="ScrollSnap-List"] {
+      article nav.BetterX-media-grid-count-4 [data-testid="ScrollSnap-List"],
+      article .BetterX-redesigned-media-grid:is(.BetterX-media-grid-count-3, .BetterX-media-grid-count-4) {
         grid-template-rows: repeat(2, minmax(0, 1fr)); aspect-ratio: 16 / 9;
       }
-      article nav.BetterX-media-grid-count-3 [data-testid="ScrollSnap-List"] > [role="presentation"]:first-child {
+      article nav.BetterX-media-grid-count-3 [data-testid="ScrollSnap-List"] > [role="presentation"]:first-child,
+      article .BetterX-redesigned-media-grid.BetterX-media-grid-count-3 > div:first-child {
         grid-row: span 2;
       }
-      article nav.BetterX-media-grid [data-testid="ScrollSnap-List"] > [role="presentation"] {
+      ${gridTile} {
         display: block !important; width: auto !important; min-width: 0 !important;
         height: 100% !important; margin: 0 !important; overflow: hidden !important;
         scroll-snap-align: none !important;
       }
-      article nav.BetterX-media-grid [data-testid="ScrollSnap-List"] > [role="presentation"] > div,
-      article nav.BetterX-media-grid [data-testid="ScrollSnap-List"] > [role="presentation"] > div > div {
+      ${gridTile} > div,
+      article nav.BetterX-media-grid [data-testid="ScrollSnap-List"] > [role="presentation"] > div > div,
+      ${redesignedGridTile} > div > div:not([class~="absolute"]) {
         width: 100% !important; height: 100% !important; min-height: 0 !important;
       }
-      article nav.BetterX-media-grid [data-testid="ScrollSnap-List"] > [role="presentation"] > div {
+      /* 底部标签层保持原生尺寸，空白区域的点击交给图片链接；ALT 等按钮继续接收操作。 */
+      ${photoLabelOverlay} { pointer-events: none !important; }
+      ${photoLabelOverlay} :is(button, a[href], [role="button"], [role="link"]) { pointer-events: auto !important; }
+      ${gridTile} > div, article .BetterX-redesigned-media-grid > div {
         aspect-ratio: auto !important;
       }
-      html.BetterX-media-grid-enabled article nav.BetterX-media-grid [data-testid="ScrollSnap-List"] > [data-betterx-media-grid-overflow] {
+      ${gridOverflow} {
         position: relative !important;
       }
-      html.BetterX-media-grid-enabled article nav.BetterX-media-grid [data-testid="ScrollSnap-List"] > [data-betterx-media-grid-overflow] ~ [role="presentation"] {
+      ${gridOverflow} ~ :is([role="presentation"], .BetterX-redesigned-media-grid > div) {
         display: none !important;
       }
-      html.BetterX-media-grid-enabled article nav.BetterX-media-grid [data-testid="ScrollSnap-List"] > [data-betterx-media-grid-overflow]::after {
+      ${gridOverflow}::after {
         content: attr(data-betterx-media-grid-overflow);
         position: absolute; right: 8px; bottom: 8px; z-index: 2;
         padding: 3px 8px; border: 1px solid rgba(255, 255, 255, .24); border-radius: 999px;
@@ -212,14 +237,28 @@
       html.BetterX-hide-ads aside[role="complementary"]:has(> button[data-testid="grokBotOfferDismiss"]):has(> a[href*="/i/premium_sign_up"]) {
         display: none !important;
       }
-      /* 新版时间线是绝对定位虚拟列表；折叠比 display:none 更稳妥，至少移除广告内容。 */
+      /* 绝对定位的帖子行需要可测量的非零高度，X 才能回收原本的空间。 */
       .BetterX-ad-collapsed, .BetterX-ad-trend-collapsed {
         height: 0 !important; min-height: 0 !important; max-height: 0 !important;
         overflow: hidden !important; margin: 0 !important; padding: 0 !important; border: 0 !important;
       }
+      .BetterX-ad-collapsed {
+        height: 1px !important; max-height: 1px !important;
+        opacity: 0 !important; pointer-events: none !important;
+      }
+      /* 某些新版列表测量帖子卡片而非 li，同时折叠实际测量层。 */
+      .BetterX-ad-collapsed > *, .BetterX-ad-collapsed > [role="article"] > article {
+        height: 1px !important; min-height: 0 !important; max-height: 1px !important;
+        overflow: hidden !important; margin: 0 !important; padding: 0 !important; border: 0 !important;
+        visibility: hidden !important;
+      }
+      .BetterX-ad-row-shifted { translate: 0 var(--BetterX-ad-row-shift) !important; }
+      .BetterX-ad-list-shortened { max-height: var(--BetterX-ad-list-height) !important; }
       html.BetterX-hide-whatsnew .BetterX-whatsnew-hidden,
       html.BetterX-hide-who-to-follow .BetterX-who-to-follow-hidden,
+      html.BetterX-hide-nfl-card .BetterX-nfl-card-hidden,
       html.BetterX-hide-reposts article[data-testid="tweet"].BetterX-repost-hidden,
+      html.BetterX-hide-reposts [role="article"][data-href].BetterX-repost-hidden,
       html.BetterX-hide-money .BetterX-money-hidden { display: none !important; }
       .BetterX-adult-spam-hidden { display: none !important; }
       div:has(> .BetterX-author-links) { overflow: visible !important; }
@@ -289,6 +328,10 @@
         transition: background .15s, color .15s, min-width .15s;
       }
       .BetterX-download-controls:not([data-download-state="idle"]) .BetterX-dl-btn { font-size: 12px; }
+      .BetterX-download-arrow {
+        display: block; width: 19px; height: 19px; flex: none; pointer-events: none; fill: currentColor;
+      }
+      .BetterX-download-pill-icon > .BetterX-download-arrow { width: 1em; height: 1em; }
       .BetterX-dl-btn:hover { background: rgba(29,155,240,0.12); color: rgb(29,155,240); }
       .BetterX-dl-btn.is-progress {
         color: rgb(29,155,240);
@@ -301,16 +344,22 @@
       .BetterX-dl-cancel:hover { background: rgba(244,33,46,.12); }
       .BetterX-download-controls.in-group { align-self: center; }
       /* 让计数区先按内容占位，再利用剩余宽度。图标按钮组成紧凑的一组。 */
-      ${postActionBarWithGrok} {
+      ${postActionBar} {
         align-items: center !important;
         justify-content: center !important;
         flex-wrap: wrap !important;
-        gap: 4px clamp(4px, 1.1%, 9px) !important;
+        /* X 的 h-5 只留了 20px，下载进度等需要第二行时必须让整帖跟着增高。 */
+        height: auto !important; max-height: none !important;
+        gap: 4px var(--xv-action-gap, clamp(4px, 1.1%, 9px)) !important;
+      }
+      /* 让 36px 的触控区在原生 20px 行内居中，单行时保持虚拟列表的原始行高。 */
+      ${postActionBar}.h-5:has(.x-engagement-pill.h-9) {
+        min-height: 2.25rem !important; margin-block: -.5rem !important;
       }
       ${visiblePostAction} {
         display: flex; flex-direction: row; place-items: center;
         justify-content: center !important; align-self: center !important;
-        flex: 0 0 max-content !important; min-inline-size: 34px !important;
+        flex: 0 0 max-content !important; min-inline-size: var(--xv-action-slot, 34px) !important;
         margin-inline: 0 !important;
       }
       ${visiblePostAction}:is(${countedPostAction}, :has(${countedPostAction})) {
@@ -323,6 +372,35 @@
       }
       ${postActionBarWithGrok} ${explainPostButton} svg {
         display: block !important; margin-block: 0 !important;
+      }
+      /* 新版 X 以正文列为容器，手机上扣除头像和外边距后比视口窄约 80px。 */
+      @container (max-width: 440px) {
+        ${postActionBar} {
+          --xv-action-gap: 0px;
+          --xv-action-slot: clamp(26px, 9.5cqi, 34px);
+          --xv-action-icon: clamp(15px, 5.4cqi, 18.75px);
+          --xv-action-font: clamp(11px, 3.8cqi, 13px);
+        }
+        ${postActionBar} .x-engagement-pill {
+          box-sizing: border-box !important; padding-inline: 1px !important;
+          min-width: var(--xv-action-slot) !important; justify-content: center !important;
+        }
+        ${postActionBar} .x-engagement-pill:has(> svg:only-child) {
+          width: var(--xv-action-slot) !important;
+        }
+        ${postActionBar} .x-engagement-pill > svg,
+        ${postActionBar} .BetterX-dl-btn svg {
+          width: var(--xv-action-icon) !important; height: var(--xv-action-icon) !important;
+        }
+        ${postActionBar} .x-engagement-pill .tabular-nums {
+          padding-inline-start: 2px !important; font-size: var(--xv-action-font) !important;
+        }
+        ${postActionBar} > .BetterX-post-view-count {
+          gap: 2px; font-size: var(--xv-action-font);
+        }
+        ${postActionBar} .BetterX-dl-btn {
+          min-width: var(--xv-action-slot); padding-inline: 1px; white-space: nowrap;
+        }
       }
       .BetterX-download-controls.guest-actions { min-width: 0; flex: 1 1 0%; align-self: center; }
       .BetterX-download-controls.guest-actions .BetterX-dl-btn,

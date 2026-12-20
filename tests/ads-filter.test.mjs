@@ -105,6 +105,21 @@ const clean = { data: { home_timeline: { home_timeline_urt: { instructions: [{ e
 assert.equal(api.stripPromotedFromTimelinePayload(clean), false, '没有推广入口时不应改写响应');
 
 {
+  const context = loadUserscript('maybeStripPromotedAdsFromFetchResponse', '', {
+    Headers, Response,
+    GM_getValue: (key, fallback) => key === 'betterx_settings_mirror_v1' ? { settings: { hideAds: true } } : fallback,
+  });
+  const { state, maybeStripPromotedAdsFromFetchResponse: filter } = context.__test;
+  const url = '/i/api/graphql/hash/HomeTimeline';
+  const original = new Response(JSON.stringify(fixture), { headers: { 'content-type': 'application/json' } });
+  assert.equal(state.settingsLoaded, false);
+  assert.equal(state.settings.hideAds, false);
+  assert.deepEqual(await (await filter(original, url, context)).json(), structuredClone(payload), '首屏请求应在 IndexedDB 加载完成之前读取已保存的广告开关');
+  state.settingsLoaded = true;
+  assert.equal(await filter(original, url, context), original, '数据库加载完成后以内存设置为准');
+}
+
+{
   const empty = { entryId: 'module-1', content: { items: [] } };
   const ad = { content: { content: { promoted_metadata: {} } } };
   const append = { type: 'TimelineAddToModule', moduleEntryId: empty.entryId, moduleItems: [{ item: { content: { name: 'Organic' } } }] };
