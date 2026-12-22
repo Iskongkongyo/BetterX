@@ -18,13 +18,15 @@
       + ' [data-testid="reply"], [data-testid="retweet"], [data-testid="unretweet"],'
       + ' [data-testid="like"], [data-testid="unlike"], [data-testid="analytics"], [data-testid="viewCount"],'
       + ' [data-engagement-action="reply"], [data-engagement-action="retweet"], [data-engagement-action="like"])';
-    const mediaGrid = 'article :is(nav.BetterX-media-grid [data-testid="ScrollSnap-List"], .BetterX-redesigned-media-grid)';
-    const gridTile = mediaGrid + ' > :is([role="presentation"], .BetterX-redesigned-media-grid > div)';
-    const gridOverflow = 'html.BetterX-media-grid-enabled ' + mediaGrid + ' > [data-betterx-media-grid-overflow]';
-    const redesignedCarousel = 'article .BetterX-redesigned-media-grid-frame [class~="group/slides"]';
-    const redesignedGridTile = 'article .BetterX-redesigned-media-grid > div';
+    const gridArticle = 'html.BetterX-media-grid-enabled article';
+    const mediaGrid = gridArticle + ' :is(nav[data-betterx-media-grid-count] [data-testid="ScrollSnap-List"], div[data-betterx-media-grid-count])';
+    const gridTile = mediaGrid + ' > :is([role="presentation"], div[data-betterx-media-grid-count] > div)';
+    const gridOverflow = mediaGrid + ' > [data-betterx-media-grid-overflow]';
+    const redesignedCarousel = gridArticle + ' [data-betterx-media-grid-frame] [class~="group/slides"]';
+    const redesignedGridTile = gridArticle + ' div[data-betterx-media-grid-count] > div';
     const photoLabelOverlay = redesignedGridTile
       + ' > div:has(> div > a[data-engagement-action="media"][href*="/photo/"]) > div[class~="absolute"]:not(:has(a[data-engagement-action="media"]))';
+    const photoPreviewLink = 'article a[href*="/status/"][href*="/photo/"]:has(img):not([aria-hidden="true"], [aria-disabled="true"])';
     addStyle(`
       #BetterX-root {
         position: fixed; display: flex; left: 16px; bottom: 16px; z-index: 2147483000;
@@ -108,25 +110,29 @@
       #BetterX-root.BetterX-mobile.BetterX-mobile-badge-inactive #BetterX-badge,
       #BetterX-root.BetterX-mobile.BetterX-mobile-badge-inactive #BetterX-download-pill { pointer-events: none; }
 
-      /* X 2026 的多媒体正文轮播恢复为传统网格；类名仅由脚本加到含 2+ 项媒体的轮播。 */
-      article .BetterX-media-grid-box, article .BetterX-redesigned-media-grid-frame {
+      /* 悬停在可打开 X 原生预览的图片上时，维持放大镜光标。 */
+      ${photoPreviewLink}, ${photoPreviewLink} img { cursor: zoom-in !important; }
+
+      /* X 2026 的多媒体正文轮播恢复为传统网格。 */
+      ${gridArticle} :is([data-betterx-media-grid-box], [data-betterx-media-grid-frame]) {
         padding-bottom: 0 !important; height: auto !important; min-height: 0 !important;
       }
-      article .BetterX-redesigned-media-grid-frame > div {
+      ${gridArticle} [data-betterx-media-grid-frame] > div {
         position: relative !important; inset: auto !important;
       }
       ${redesignedCarousel},
-      ${redesignedCarousel} > div:has(> .BetterX-redesigned-media-grid) {
+      ${redesignedCarousel} > div:has(> div[data-betterx-media-grid-count]) {
         width: 100% !important; height: auto !important; margin-inline: 0 !important;
       }
-      ${redesignedCarousel} > div:not(:has(> .BetterX-redesigned-media-grid)) { display: none !important; }
-      article nav.BetterX-media-grid {
+      ${redesignedCarousel} > div:not(:has(> div[data-betterx-media-grid-count])) { display: none !important; }
+      ${gridArticle} nav[data-betterx-media-grid-count] {
         position: relative !important; inset: auto !important; width: 100% !important;
         height: auto !important; overflow: visible !important;
       }
-      article nav.BetterX-media-grid [data-testid="ScrollSnap-prevButtonWrapper"],
-      article nav.BetterX-media-grid [data-testid="ScrollSnap-nextButtonWrapper"] { display: none !important; }
-      article nav.BetterX-media-grid [data-testid="ScrollSnap-SwipeableList"] {
+      ${gridArticle} nav[data-betterx-media-grid-count] :is([data-testid="ScrollSnap-prevButtonWrapper"], [data-testid="ScrollSnap-nextButtonWrapper"]) {
+        display: none !important;
+      }
+      ${gridArticle} nav[data-betterx-media-grid-count] [data-testid="ScrollSnap-SwipeableList"] {
         width: 100% !important; height: auto !important; overflow: visible !important;
       }
       ${mediaGrid} {
@@ -135,17 +141,16 @@
         margin: 0 !important; padding: 0 !important; overflow: hidden !important;
         border-radius: 16px; scroll-snap-type: none !important;
       }
-      article nav.BetterX-media-grid-count-2 [data-testid="ScrollSnap-List"],
-      article .BetterX-redesigned-media-grid.BetterX-media-grid-count-2 {
+      ${gridArticle} nav[data-betterx-media-grid-count="2"] [data-testid="ScrollSnap-List"],
+      ${gridArticle} div[data-betterx-media-grid-count="2"] {
         grid-template-rows: minmax(0, 1fr); aspect-ratio: 16 / 9;
       }
-      article nav.BetterX-media-grid-count-3 [data-testid="ScrollSnap-List"],
-      article nav.BetterX-media-grid-count-4 [data-testid="ScrollSnap-List"],
-      article .BetterX-redesigned-media-grid:is(.BetterX-media-grid-count-3, .BetterX-media-grid-count-4) {
+      ${gridArticle} nav:is([data-betterx-media-grid-count="3"], [data-betterx-media-grid-count="4"]) [data-testid="ScrollSnap-List"],
+      ${gridArticle} div:is([data-betterx-media-grid-count="3"], [data-betterx-media-grid-count="4"]) {
         grid-template-rows: repeat(2, minmax(0, 1fr)); aspect-ratio: 16 / 9;
       }
-      article nav.BetterX-media-grid-count-3 [data-testid="ScrollSnap-List"] > [role="presentation"]:first-child,
-      article .BetterX-redesigned-media-grid.BetterX-media-grid-count-3 > div:first-child {
+      ${gridArticle} nav[data-betterx-media-grid-count="3"] [data-testid="ScrollSnap-List"] > [role="presentation"]:first-child,
+      ${gridArticle} div[data-betterx-media-grid-count="3"] > div:first-child {
         grid-row: span 2;
       }
       ${gridTile} {
@@ -154,20 +159,20 @@
         scroll-snap-align: none !important;
       }
       ${gridTile} > div,
-      article nav.BetterX-media-grid [data-testid="ScrollSnap-List"] > [role="presentation"] > div > div,
+      ${gridArticle} nav[data-betterx-media-grid-count] [data-testid="ScrollSnap-List"] > [role="presentation"] > div > div,
       ${redesignedGridTile} > div > div:not([class~="absolute"]) {
         width: 100% !important; height: 100% !important; min-height: 0 !important;
       }
       /* 底部标签层保持原生尺寸，空白区域的点击交给图片链接；ALT 等按钮继续接收操作。 */
       ${photoLabelOverlay} { pointer-events: none !important; }
       ${photoLabelOverlay} :is(button, a[href], [role="button"], [role="link"]) { pointer-events: auto !important; }
-      ${gridTile} > div, article .BetterX-redesigned-media-grid > div {
+      ${gridTile} > div, ${redesignedGridTile} {
         aspect-ratio: auto !important;
       }
       ${gridOverflow} {
         position: relative !important;
       }
-      ${gridOverflow} ~ :is([role="presentation"], .BetterX-redesigned-media-grid > div) {
+      ${gridOverflow} ~ :is([role="presentation"], div[data-betterx-media-grid-count] > div) {
         display: none !important;
       }
       ${gridOverflow}::after {
@@ -740,6 +745,22 @@
       .BetterX-panel-resize-right { right: 0; }
       .BetterX-panel-resize-handle:hover { background: rgba(29,155,240,.25); }
       #BetterX-root.BetterX-mobile .BetterX-panel-resize-handle { display: none; }
+      .BetterX-layout-resize-handle {
+        position: fixed; width: 12px; transform: translateX(-50%); z-index: 25;
+        cursor: ew-resize; touch-action: none; user-select: none; outline: none;
+      }
+      .BetterX-layout-resize-handle::after {
+        content: ''; position: absolute; top: 0; bottom: 0; left: 50%;
+        width: 1px; transform: translateX(-50%); background: rgba(128,128,128,.24);
+        transition: width .12s ease-out, background-color .12s ease-out; pointer-events: none;
+      }
+      .BetterX-layout-resize-handle:is(:hover, :focus-visible, [data-dragging])::after {
+        width: 3px; background: #1d9bf0;
+      }
+      .BetterX-layout-resize-handle[hidden] { display: none !important; }
+      html.BetterX-layout-resizing, html.BetterX-layout-resizing * {
+        cursor: ew-resize !important; user-select: none !important;
+      }
       .BetterX-header {
         flex: 0 0 auto; align-items: center; min-height: 58px; padding: 11px 14px;
         border-bottom: none; background: var(--xv-panel-bg);

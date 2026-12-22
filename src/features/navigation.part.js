@@ -1,5 +1,7 @@
   const layoutScrollPositions = new Map();
   let layoutNavigationToken = 0;
+  let layoutScrollRestoreToken = 0;
+  let pendingPostScrollPosition = null;
   let profileVisitHandle = '';
   let navigationOccurred = false;
   let navigationListenerInstalled = false;
@@ -20,21 +22,49 @@
   function getTopVisibleStatusAnchor() {
     const { primary } = getLayoutElements();
     if (!primary) return null;
-    const visible = [...primary.querySelectorAll('article[data-testid="tweet"], article')]
+    const visible = [...primary.querySelectorAll('article')]
+      .filter(article => !article.closest(EMBEDDED_POST_FRAME + ', [role="dialog"], #layers'))
       .map((article) => ({ article, rect: article.getBoundingClientRect() }))
       .filter(({ rect }) => rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.top < innerHeight)
-      .sort((a, b) => a.rect.top - b.rect.top)[0];
-    if (!visible) return null;
-    const statusId = extractStatusIdFromUrl(getStatusLink(visible.article));
-    return statusId ? { statusId: String(statusId), top: visible.rect.top } : null;
+      .sort((a, b) => a.rect.top - b.rect.top);
+    for (const { article, rect } of visible) {
+      const statusId = extractStatusIdFromUrl(getStatusLink(article));
+      if (statusId) return { statusId, top: rect.top };
+    }
+    return null;
   }
 
-  function rememberLayoutScrollPosition(url) {
-    if (!usesExpandedLayout() || !url) return;
-    layoutScrollPositions.set(url, {
-      y: Math.max(0, window.scrollY || 0),
-      anchor: getTopVisibleStatusAnchor(),
-    });
+  function captureLayoutScrollPosition() {
+    return { y: Math.max(0, window.scrollY || 0), anchor: getTopVisibleStatusAnchor() };
+  }
+
+  function rememberPostNavigationClick(event) {
+    if (!navigationRefreshReady || event.isTrusted === false || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey
+        || isMobileBadgeViewport()) return;
+    const article = event.target?.closest?.('article');
+    if (!article || article.closest('#BetterX-root')) return;
+    const link = event.target.closest('a[href]');
+    if (link && link.host !== location.host) return;
+    if (!link && event.target.closest('button, input, [role="button"]')) return;
+    const statusId = extractStatusIdFromUrl(link ? link.pathname : getStatusLink(article));
+    if (!statusId) return;
+    // X 可能在提交 history 前已经开始滚动或拆除时间线，在点击时先保留原位置。
+    pendingPostScrollPosition = { url: location.href, statusId, capturedAt: now(), position: captureLayoutScrollPosition() };
+  }
+
+  function rememberLayoutScrollPosition(url, destination) {
+    if (!document.body || destination == null) return;
+    let target;
+    try { target = new URL(destination, url); } catch { return; }
+    if (target.href === url) return; // X 经常只更新同一地址的 history.state。
+    const statusId = extractStatusIdFromUrl(target.pathname);
+    const postReturn = Boolean(statusId && !isMobileBadgeViewport());
+    const clicked = pendingPostScrollPosition;
+    pendingPostScrollPosition = null;
+    if (!usesExpandedLayout() && !postReturn) return;
+    const position = clicked?.url === url && clicked.statusId === statusId && now() - clicked.capturedAt < 3000
+      ? clicked.position : captureLayoutScrollPosition();
+    layoutScrollPositions.set(url, { ...position, postReturn, destinationStatusId: statusId });
     while (layoutScrollPositions.size > 20) {
       layoutScrollPositions.delete(layoutScrollPositions.keys().next().value);
     }
@@ -49,26 +79,34 @@
     )) || null;
   }
 
-  function restoreLayoutScrollPosition(saved, restoreState) {
-    if (!saved || !usesExpandedLayout()) return;
-    if (!restoreState.anchorFound) window.scrollTo(0, saved.y);
-    if (!saved.anchor) return;
-    const article = findStatusArticle(saved.anchor.statusId);
-    if (!article) return;
-    const delta = article.getBoundingClientRect().top - saved.anchor.top;
-    if (Math.abs(delta) > 1) window.scrollBy(0, delta);
-    restoreState.anchorFound = true;
+  function restoreLayoutScrollPosition(saved, restoreState, allowFallback) {
+    if (!saved || (!usesExpandedLayout() && !saved.postReturn)) return;
+    const article = saved.anchor && findStatusArticle(saved.anchor.statusId);
+    const rect = article?.getBoundingClientRect();
+    if (rect?.width > 0 && rect.height > 0) {
+      const delta = rect.top - saved.anchor.top;
+      if (Math.abs(delta) > 1) window.scrollBy({ top: delta, behavior: 'instant' });
+      restoreState.anchorFound = true;
+    } else if (allowFallback && !restoreState.anchorFound && !restoreState.positionSet) {
+      restoreState.positionSet = true;
+      if (Math.abs(window.scrollY - saved.y) > 1) window.scrollTo({ top: saved.y, behavior: 'instant' });
+    }
   }
 
   function scheduleNavigationRefresh(savedPosition) {
     const token = ++layoutNavigationToken;
-    const restoreState = { anchorFound: false };
+    const restoreToken = layoutScrollRestoreToken;
+    const restoreState = { anchorFound: false, positionSet: false };
     [0, 60, 180, 420, 800].forEach((delay, index) => {
       setTimeout(() => {
         if (token !== layoutNavigationToken) return;
         applyLayoutEnhancements();
-        if (savedPosition) restoreLayoutScrollPosition(savedPosition, restoreState);
         if (index >= 2) scanArticles(document);
+        else if (state.settings.restoreMediaGrid) applyMediaGridLayout(document);
+        // 先恢复帖子尺寸再校正位置。真实用户接管滚动后，剩余刷新不再移动页面。
+        if (savedPosition && restoreToken === layoutScrollRestoreToken) {
+          restoreLayoutScrollPosition(savedPosition, restoreState, index >= 2);
+        }
       }, delay);
     });
   }
@@ -395,12 +433,25 @@
     if (!deferRefresh) navigationRefreshReady = true;
     if (navigationListenerInstalled) return;
     navigationListenerInstalled = true;
+    const cancelScrollRestore = event => {
+      if (event.isTrusted === false) return;
+      layoutScrollRestoreToken++;
+      pendingPostScrollPosition = null;
+    };
+    window.addEventListener('wheel', cancelScrollRestore, { passive: true, capture: true });
+    window.addEventListener('pointerdown', cancelScrollRestore, { passive: true, capture: true });
+    window.addEventListener('touchstart', cancelScrollRestore, { passive: true, capture: true });
+    window.addEventListener('keydown', event => {
+      if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) cancelScrollRestore(event);
+    }, true);
+    document.addEventListener('click', rememberPostNavigationClick, true);
     profileVisitHandle = getProfilePageHandle(location.pathname);
     let lastUrl = location.href;
     window.addEventListener('pageshow', () => { profileRedirectInProgress = false; });
-    const onNav = (restorePosition, fromHistory = false) => {
+    const onNav = (restorePosition, fromHistory = false, replaced = false) => {
       if (fromHistory) cancelPendingProfileNavigation();
       if (location.href === lastUrl) return;
+      const leavingUrl = lastUrl;
       lastUrl = location.href;
       profileRedirectInProgress = false;
       navigationOccurred = true;
@@ -420,11 +471,16 @@
       if (!fromHistory && currentProfile && currentProfile !== previousProfile) startPreferredProfileNavigation();
       if (!navigationRefreshReady) return;
       installNetworkHooks();
-      scheduleNavigationRefresh(restorePosition ? layoutScrollPositions.get(lastUrl) : null);
+      const saved = layoutScrollPositions.get(lastUrl);
+      const closesPost = saved?.destinationStatusId
+        && saved.destinationStatusId === extractStatusIdFromUrl(leavingUrl);
+      const restoreSaved = restorePosition ? closesPost || usesExpandedLayout() : replaced && closesPost;
+      scheduleNavigationRefresh(restoreSaved ? saved : null);
     };
     window.addEventListener('popstate', (event) => {
-      if (navigationRefreshReady && location.href !== lastUrl) rememberLayoutScrollPosition(lastUrl);
-      onNav(true, event.isTrusted);
+      // popstate 到达时浏览器可能已滚动至目标页，不能再把当前位置写入离开的页面。
+      pendingPostScrollPosition = null;
+      onNav(event.isTrusted, event.isTrusted);
     });
     // 油猴的脚本和 X 可能位于不同 JavaScript realm。包装页面自己的 History，
     // 才能接住 React 原生 Link 提交的目标路由数据。
@@ -433,7 +489,7 @@
     const origReplace = pageHistory.replaceState;
     pageHistory.pushState = function (...args) {
       const previousUrl = location.href;
-      if (navigationRefreshReady) rememberLayoutScrollPosition(previousUrl);
+      if (navigationRefreshReady) rememberLayoutScrollPosition(previousUrl, args[2]);
       // 原生页签控件已为目标页准备好自己的路由数据。自动切换只替换本次主页的
       // 历史位置，保留进入该主页之前的时间线和用户手动选择页签的正常历史。
       const automatic = isAutomaticProfileHistoryPush(args[2]);
@@ -450,9 +506,9 @@
     };
     pageHistory.replaceState = function (...args) {
       const previousUrl = location.href;
-      if (navigationRefreshReady) rememberLayoutScrollPosition(previousUrl);
+      if (navigationRefreshReady) rememberLayoutScrollPosition(previousUrl, args[2]);
       const r = origReplace.apply(this, args);
-      onNav(false);
+      onNav(false, false, true);
       return r;
     };
   }

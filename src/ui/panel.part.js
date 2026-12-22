@@ -169,7 +169,7 @@
           <div class="BetterX-adv-body">
             <label class="BetterX-field inline"><input type="checkbox" id="BetterX-layout-enabled" /> 启用界面简化与宽屏</label>
             <div class="BetterX-dependent-options" id="BetterX-layout-options">
-            <label class="BetterX-field inline"><input type="checkbox" id="BetterX-layout-auto-width" /> 自动读取 X 当前的时间线与左侧栏宽度（默认开启）</label>
+            <label class="BetterX-field inline"><input type="checkbox" id="BetterX-layout-auto-width" /> 自动读取 X 当前的时间线与侧栏宽度（默认开启）</label>
             <div class="BetterX-row BetterX-control-row">
               <label class="BetterX-field">时间线宽度(px)
                 <input type="number" min="100" max="3000" class="BetterX-input small" id="BetterX-timeline-width" />
@@ -177,14 +177,19 @@
               <label class="BetterX-field">左侧栏宽度(px)
                 <input type="number" min="50" max="500" class="BetterX-input small" id="BetterX-leftbar-width" />
               </label>
+              <label class="BetterX-field BetterX-desktop-only-setting">右侧栏宽度(px)
+                <input type="number" min="0" max="1200" class="BetterX-input small" id="BetterX-rightbar-width" />
+              </label>
               <button class="BetterX-btn primary" data-action="save-layout">应用宽度</button>
             </div>
+            <div class="BetterX-adv-label BetterX-desktop-only-setting">右侧栏宽度填 0 时使用 X 原生宽度。</div>
             <label class="BetterX-field inline"><input type="checkbox" id="BetterX-layout-hide-leftbar" /> 隐藏左侧栏</label>
             <label class="BetterX-field inline"><input type="checkbox" id="BetterX-layout-hide-sidebar" /> 隐藏右侧栏</label>
             <label class="BetterX-field inline"><input type="checkbox" id="BetterX-layout-fill-center" /> 中间栏填满（启用时同时隐藏左右栏）</label>
+            <label class="BetterX-field inline BetterX-desktop-only-setting"><input type="checkbox" id="BetterX-layout-drag-resize" /> 拖动分割线自由调整布局</label>
+            <div class="BetterX-adv-label BetterX-desktop-only-setting">拖动时间线两侧的分割线，松手自动保存；双击恢复自动宽度，也可用方向键微调。</div>
             <label class="BetterX-field inline"><input type="checkbox" id="BetterX-layout-clean-nav" /> 精简导航、Premium 推广与页脚</label>
             <label class="BetterX-field inline"><input type="checkbox" id="BetterX-layout-hide-message" /> 隐藏右下消息栏 / Grok</label>
-            <label class="BetterX-field inline"><input type="checkbox" id="BetterX-layout-hide-showmore" /> 隐藏帖子“显示更多”（可能影响长文展开，默认关闭）</label>
             <div class="BetterX-adv-label">在消息页和设置页不会调整布局；关闭此功能即可恢复 X 原来的界面。</div>
             </div>
           </div>

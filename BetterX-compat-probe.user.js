@@ -515,9 +515,10 @@
 
     const layouts = unique.flatMap(item => own(item.article, '[data-testid="ScrollSnap-List"], [data-testid="mediaCarousel"], [data-testid="mediaGrid"]'))
       .filter(list => list.children.length >= 2 && list.querySelector(media));
-    const failedGrid = layouts.find(list => !list.closest('.BetterX-media-grid'));
+    const appliedGrid = '.BetterX-media-grid, [data-betterx-media-grid-count]';
+    const failedGrid = layouts.find(list => !list.closest(appliedGrid));
     add('grid', !layouts.length ? 'none' : !ready ? 'missing' : !flag('media-grid-enabled') ? 'off' : failedGrid ? 'issue' : 'applied',
-      '多媒体列表 ' + layouts.length + '，已应用网格 ' + layouts.filter(list => list.closest('.BetterX-media-grid')).length, failedGrid);
+      '多媒体列表 ' + layouts.length + '，已应用网格 ' + layouts.filter(list => list.closest(appliedGrid)).length, failedGrid);
     const main = find(primary);
     const layoutEnabled = options['layout-enabled'];
     const wide = options['layout-fill-center'] || options['layout-hide-leftbar'] || options['layout-hide-sidebar'];

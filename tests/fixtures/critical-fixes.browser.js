@@ -842,8 +842,8 @@
         for (let attempt = 0; attempt < 20 && fourth.hasAttribute(badge); attempt++) await sleep(30);
         assert(!fourth.hasAttribute(badge), 'A removed media item left a stale overflow badge');
         list.children[3].remove();
-        for (let attempt = 0; attempt < 20 && !list.classList.contains('BetterX-media-grid-count-3'); attempt++) await sleep(30);
-        assert(list.classList.contains('BetterX-media-grid-count-3'), 'The grid did not adopt the new media count');
+        for (let attempt = 0; attempt < 20 && list.getAttribute('data-betterx-media-grid-count') !== '3'; attempt++) await sleep(30);
+        assert(list.getAttribute('data-betterx-media-grid-count') === '3', 'The grid did not adopt the new media count');
         api.setSettingsPartial({ restoreMediaGrid: false });
         assert(getComputedStyle(list).display === 'flex' && getComputedStyle(frame).paddingBottom !== '0px'
           && getComputedStyle(card.querySelector('[data-arrow]')).display !== 'none', 'Disabling the grid must restore the original carousel');
@@ -892,7 +892,7 @@
         assert(host.querySelectorAll('.BetterX-author-links').length === 1, 'The adjacent reply must not receive the focal author control');
         const control = focal.querySelector('.BetterX-author-links');
         assert(control.parentElement.contains(focal.querySelector('[aria-label="更多"]')), 'The author control must stay in the native header');
-        assert(getComputedStyle(list).display === 'grid' && !composer.classList.contains('BetterX-redesigned-media-grid'),
+        assert(getComputedStyle(list).display === 'grid' && !composer.hasAttribute('data-betterx-media-grid-count'),
           'Only the real focal media should be rearranged');
         assert(api.getStatusLink(focal) === location.origin + url && list.querySelectorAll('a').length === 4, 'The focal identity and media links must remain intact');
         const button = focal.querySelector('.BetterX-dl-btn');
@@ -901,12 +901,130 @@
         api.refreshDownloadUi();
         assert(button.firstElementChild === arrow, 'Refreshing the button must not replace its idle icon');
         api.setSettingsPartial({ restoreMediaGrid: false, authorLinksEnabled: false });
-        assert(!list.classList.contains('BetterX-redesigned-media-grid') && !focal.querySelector('.BetterX-author-links'),
+        assert(!list.hasAttribute('data-betterx-media-grid-count') && !focal.querySelector('.BetterX-author-links'),
           'Turning off the features must restore the native detail');
       } finally {
         host.remove(); window.GM_getValue = originalGetValue;
         window.history.replaceState(null, '', previousUrl);
         api.applySettingsSnapshot(previous); await api.state.dbWriteQueue;
+      }
+    });
+    await check('desktop post return restores the position before X scrolls or replaces history state', async () => {
+      const frame = document.createElement('iframe');
+      frame.style.cssText = 'position:fixed;top:0;left:0;width:1000px;height:650px;opacity:0;pointer-events:none';
+      frame.src = '/account-frame.html?viewer=42';
+      const loaded = new Promise(resolve => frame.addEventListener('load', resolve, { once: true }));
+      document.body.append(frame);
+      try {
+        await loaded;
+        const win = frame.contentWindow;
+        const doc = win.document;
+        const local = win.__test;
+        doc.documentElement.style.overflowAnchor = 'none';
+        doc.body.innerHTML = '<main><div data-testid="primaryColumn"><div style="height:1400px"></div>'
+          + '<article style="height:500px"><a href="/anchor/status/780311"><time>Post</time></a></article>'
+          + '<div style="height:1900px"></div></div></main>';
+        const post = doc.querySelector('article');
+        const link = post.querySelector('a');
+        win.history.replaceState({}, '', '/home');
+        win.history.scrollRestoration = 'manual';
+        local.installNavigationListener();
+        for (const closeWithHistory of [false, true]) {
+          win.scrollTo(0, 1360);
+          const originalTop = post.getBoundingClientRect().top;
+          local.rememberPostNavigationClick({ target: link, button: 0, isTrusted: true });
+          win.scrollTo(0, 600);
+          win.history.replaceState({ key: 'same-url-refresh' }, '');
+          win.history.pushState({}, '', link.pathname);
+          win.scrollTo(0, 0);
+          if (closeWithHistory) {
+            const back = new Promise(resolve => win.addEventListener('popstate', resolve, { once: true }));
+            win.history.back();
+            await back;
+          } else {
+            win.history.replaceState({}, '', '/home');
+          }
+          await sleep(230);
+          assert(win.location.pathname === '/home' && Math.abs(post.getBoundingClientRect().top - originalTop) < 2,
+            'Returning from the detail moved the original post');
+          // Another same-URL update after return must not replace the saved anchor.
+          win.history.replaceState({ key: 'returned-feed' }, '', '/home');
+        }
+      } finally {
+        frame.remove();
+      }
+    });
+    await check('mobile photo grids survive detail and photo-layer remounts before the next batch', async () => {
+      const frame = document.createElement('iframe');
+      frame.style.cssText = 'position:fixed;top:0;left:0;width:390px;height:730px;opacity:0;pointer-events:none';
+      frame.src = '/account-frame.html?viewer=42';
+      const loaded = new Promise(resolve => frame.addEventListener('load', resolve, { once: true }));
+      document.body.append(frame);
+      try {
+        await loaded;
+        const win = frame.contentWindow;
+        const doc = win.document;
+        const local = win.__test;
+        local.installStyles();
+        local.applySettingsSnapshot({ ...local.state.settings, restoreMediaGrid: true, mediaDownload: false });
+        win.history.replaceState({}, '', '/home');
+        doc.body.innerHTML = '<main></main>';
+        const main = doc.querySelector('main');
+        local.installNavigationListener();
+        local.startObserver();
+        const url = '/gridreturn/status/780312';
+        const photos = [1, 2, 3, 4, 5].map(i =>
+          '<div><div><a data-engagement-action="media" href="' + url + '/photo/' + i + '"><img></a></div></div>').join('');
+        const nativeGrid = '<div style="height:0;padding-bottom:76%"><div style="position:absolute;inset:0">'
+          + '<div class="group/slides"><div><div class="snap-x overflow-x-auto" style="display:flex">' + photos
+          + '</div></div><div>Next</div></div></div></div>';
+        const render = detail => {
+          const post = '<article><a id="stable-grid-time" data-base-ui-tooltip-trigger aria-current="page" href="' + url + '">Date</a>'
+            + '<div id="stable-grid-attachments">' + nativeGrid + '</div></article>';
+          main.innerHTML = detail ? post : '<div role="article" data-href="' + url
+            + '" aria-labelledby="stable-grid-time stable-grid-attachments">' + post + '</div>';
+          return main.querySelector('.snap-x');
+        };
+        const assertGrid = list => {
+          assert(win.getComputedStyle(list).display === 'grid' && list.children[3].getAttribute('data-betterx-media-grid-overflow') === '+1',
+            'The same grid and overflow badge must be visible during the transition');
+        };
+        let grid = render(false);
+        await Promise.resolve();
+        assertGrid(grid);
+        win.history.pushState({}, '', url);
+        grid = render(true);
+        await Promise.resolve();
+        assertGrid(grid);
+        win.history.pushState({}, '', url + '/photo/2');
+        grid.className = 'native-active-slide';
+        main.querySelector('#stable-grid-time').removeAttribute('aria-current');
+        await Promise.resolve();
+        assertGrid(grid);
+        local.scanArticles(doc);
+        assertGrid(grid);
+        // X can close the preview before rebuilding the media carousel.
+        win.history.replaceState({}, '', url);
+        grid = render(true);
+        await Promise.resolve();
+        assertGrid(grid);
+        win.history.replaceState({}, '', '/home');
+        local.scanArticles(doc);
+        assertGrid(grid);
+        grid = render(false);
+        await Promise.resolve();
+        assertGrid(grid);
+        const cachedPost = main.firstElementChild.cloneNode(true);
+        local.setSettingsPartial({ restoreMediaGrid: false });
+        assert(win.getComputedStyle(grid).display === 'flex', 'The switch must still restore the native carousel');
+        main.replaceChildren(cachedPost);
+        assert(win.getComputedStyle(cachedPost.querySelector('.snap-x')).display === 'flex',
+          'A cached post must use the native carousel after the switch is turned off');
+        local.state.observer.disconnect();
+        local.state.observerCleanup();
+        await local.state.dbWriteQueue;
+      } finally {
+        frame.remove();
       }
     });
     await window.__runDownloadSelectionTests(api, check);
@@ -1136,6 +1254,64 @@
     results.push({ name: 'browser setup', passed: false, error: String(error.stack || error) });
   }
 
+  window.__prepareNativeLayoutResize = () => {
+    const previous = { ...api.state.settings };
+    const savedUrl = location.href, savedState = history.state;
+    const host = document.createElement('div');
+    host.style.cssText = 'position:fixed;inset:20px 12px auto;width:auto;z-index:5;background:white';
+    host.innerHTML = '<div data-app-frame><div data-fixture-outer><div data-app-frame-nav><div>'
+      + '<nav><a href="/home">Home</a><a href="/explore">Explore</a></nav></div></div>'
+      + '<div data-fixture-content><main><div class="max-w-[var(--x-timeline-max-width,600px)]">Timeline</div></main>'
+      + '<aside>Sidebar</aside></div></div></div>';
+    const native = document.createElement('style');
+    native.textContent = '[data-app-frame]{box-sizing:border-box;width:100%;max-width:1160px;margin:auto}'
+      + '[data-fixture-outer]{display:grid;grid-template-columns:auto minmax(0,1fr)}'
+      + '[data-app-frame-nav]>div{width:240px}'
+      + '[data-fixture-content]{display:grid;grid-column:2;grid-template-columns:600px minmax(0,1fr);min-width:0}'
+      + '[data-fixture-content]>main{width:100%;max-width:600px;height:600px;min-width:0}'
+      + '[data-fixture-content]>main>div{width:100%;max-width:var(--x-timeline-max-width,600px)}';
+    document.head.append(native);
+    document.body.append(host);
+    history.replaceState(null, '', '/home');
+    api.togglePanel(false);
+    api.setSettingsPartial({ layoutEnabled: true, layoutDragResize: true, layoutAutoWidth: true, rightbarWidth: 0,
+      layoutHideLeftbar: false, layoutHideSidebar: false, layoutFillCenter: false, layoutCleanNavigation: false });
+    const handle = edge => document.querySelector('[data-layout-resize-edge="' + edge + '"]');
+    const width = selector => Math.round(host.querySelector(selector).getBoundingClientRect().width);
+    window.__nativeLayoutResize = {
+      get() {
+        const left = handle('left');
+        return {
+          widths: [width('[data-app-frame-nav]'), width('main'), width('aside')],
+          stored: [api.state.settings.leftbarWidth, api.state.settings.timelineWidth, api.state.settings.rightbarWidth],
+          auto: api.state.settings.layoutAutoWidth,
+          dragging: document.documentElement.classList.contains('BetterX-layout-resizing'),
+          visible: ['left', 'right'].filter(edge => handle(edge) && !handle(edge).hidden),
+          cursor: left && getComputedStyle(left).cursor,
+          line: left && getComputedStyle(left, '::after').width,
+          color: left && getComputedStyle(left, '::after').backgroundColor,
+        };
+      },
+      point(edge) {
+        const rect = handle(edge).getBoundingClientRect();
+        return { x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.top + Math.min(220, rect.height / 2)) };
+      },
+      settings: partial => api.setSettingsPartial(partial),
+      async savedWidths() {
+        await api.state.dbWriteQueue;
+        const stored = await api.dbGetSetting('settings');
+        return [stored.leftbarWidth, stored.timelineWidth, stored.rightbarWidth];
+      },
+      cleanup() {
+        host.remove();
+        native.remove();
+        history.replaceState(savedState, '', savedUrl);
+        api.applySettingsSnapshot(previous);
+      },
+    };
+    return window.__nativeLayoutResize.get();
+  };
+
   window.__prepareNativeGridPreview = (detail) => {
     const previous = { ...api.state.settings };
     const savedUrl = location.href, savedState = history.state;
@@ -1151,8 +1327,8 @@
     const tile = index => '<div style="position:relative;overflow:hidden;aspect-ratio:.78">'
       + '<div style="position:relative;width:100%;height:100%">'
       + '<div data-slot="xds-context-menu-trigger" style="width:100%;height:100%">'
-      + '<a data-engagement-action="media" href="' + url + '/photo/' + index + '" style="display:block;width:100%;height:100%;cursor:zoom-in">'
-      + '<img style="display:block;width:100%;height:100%;object-fit:cover" src="https://pbs.twimg.com/media/gridfixture' + index + '.jpg"></a></div>'
+      + '<a data-engagement-action="media" href="' + url + '/photo/' + index + '" style="display:block;width:100%;height:100%">'
+      + '<img style="display:block;width:100%;height:100%;object-fit:cover;cursor:pointer" src="https://pbs.twimg.com/media/gridfixture' + index + '.jpg"></a></div>'
       + '<div class="absolute inset-s-3 bottom-3 z-10 flex" style="position:absolute;left:12px;bottom:12px;z-index:10;display:flex;max-width:calc(100% - 24px);align-items:center;gap:4px">'
       + (index === 2 ? '<button type="button" data-alt>ALT</button>' : '') + '</div></div></div>';
     host.innerHTML = '<article><a id="native-grid-time" data-base-ui-tooltip-trigger aria-current="page" href="' + url + '">Date</a>'
@@ -1175,6 +1351,8 @@
     try {
       history.replaceState(null, '', detail ? url : '/home');
       document.querySelector('main').append(host);
+      api.setSettingsPartial({ restoreMediaGrid: false, mediaDownload: false });
+      assert(getComputedStyle(list.querySelector('img')).cursor === 'zoom-in', 'The cursor must also work with the native carousel');
       api.setSettingsPartial({ restoreMediaGrid: true, mediaDownload: false, authorLinksEnabled: false, postViewCountsEnabled: false });
       assert(getComputedStyle(list).display === 'grid', 'The photo carousel must become a grid');
       const points = [];
@@ -1193,6 +1371,7 @@
         }
       }
       const alt = host.querySelector('[data-alt]').getBoundingClientRect();
+      assert(getComputedStyle(host.querySelector('[data-alt]')).cursor !== 'zoom-in', 'The ALT button must retain its own cursor');
       points.push({ x: alt.left + alt.width / 2, y: alt.top + alt.height / 2, expected: 'alt' });
       window.__nativeGridPreview = {
         takeEvents: () => events.splice(0),

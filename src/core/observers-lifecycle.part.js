@@ -104,11 +104,25 @@
     state.observer = new MutationObserver((mutations) => {
       let hadRemoval = false;
       const immediateAdultArticles = new Set();
+      const immediateGridArticles = new Set();
       for (const mutation of mutations) {
         const mutationElement = mutation.target instanceof HTMLElement
           ? mutation.target
           : mutation.target && mutation.target.parentElement;
         if (mutationElement?.closest(POST_VIEW_COUNT_MARKER)) continue;
+        if (state.settings.restoreMediaGrid && mutationElement && !mutationElement.closest('#BetterX-root')) {
+          const article = mutationElement.closest('article');
+          if (article && (mutationElement.closest(MEDIA_GRID_LIST_SELECTOR)
+              || mutation.attributeName === 'aria-current' && mutationElement.matches('a[href*="/status/"]')
+              || [...mutation.removedNodes].some(node => node instanceof HTMLElement &&
+                (node.matches(MEDIA_GRID_LIST_SELECTOR) || node.querySelector(MEDIA_GRID_LIST_SELECTOR))))) {
+            immediateGridArticles.add(article);
+          }
+          if (mutation.type === 'attributes' && mutationElement.matches(REDESIGNED_POST_CARD)
+              && mutationElement.querySelector(MEDIA_GRID_LIST_SELECTOR)) {
+            collectArticlesFromRoot(mutationElement, immediateGridArticles);
+          }
+        }
         if (state.settings.mediaDownload && mutation.removedNodes?.length && mutationElement?.closest('article')) {
           for (const node of mutation.removedNodes) {
             if (node instanceof HTMLElement && (node.matches('article, ' + DOWNLOAD_MEDIA_SELECTOR)
@@ -159,8 +173,6 @@
           const article = mutationElement.closest('article');
           if (article && isOwnPostMetadata(article, mutationElement)) pendingRoots.add(mutationElement);
         }
-        if (state.settings.restoreMediaGrid && mutation.type === 'childList'
-            && mutationElement?.matches('[data-testid="ScrollSnap-List"], ' + REDESIGNED_MEDIA_LIST)) pendingRoots.add(mutationElement);
         if (state.settings.hideReposts && mutation.removedNodes?.length
             && mutationElement?.closest('.BetterX-repost-hidden')) pendingRoots.add(mutationElement);
         if ((mutation.attributeName === 'href' || mutation.removedNodes?.length) && mutationElement
@@ -230,6 +242,9 @@
           if (dismissWidgetsActive()) sweepDismissWidgets(node);
           harvestFollowingControlsFromRoot(node);
           pendingRoots.add(node);
+          if (state.settings.restoreMediaGrid && (node.matches(MEDIA_GRID_LIST_SELECTOR) || node.querySelector(MEDIA_GRID_LIST_SELECTOR))) {
+            collectArticlesFromRoot(node, immediateGridArticles);
+          }
           if (adultSpamFilteringEnabled()) collectArticlesFromRoot(node, immediateAdultArticles);
         }
         if (adultSpamFilteringEnabled() && mutation.addedNodes.length && mutation.target instanceof HTMLElement) {
@@ -243,6 +258,10 @@
             forgetDetachedDownloadArticles(node);
           }
         }
+      }
+      // 媒体轮播的尺寸会影响 X 虚拟列表的测量，在本次绘制前恢复；归档和下载等仍按批次执行。
+      for (const article of immediateGridArticles) {
+        if (article.isConnected) restoreMediaGridInArticle(article);
       }
       if (immediateAdultArticles.size) {
         // MutationObserver 在浏览器绘制前执行；立即过滤可避免新黄推先闪现 100ms 再消失。
@@ -270,7 +289,8 @@
     });
     // X 是 SPA，主时间线容器会被整体替换；保留 body 作为稳定根节点，但把重活批量延后并按 article 去重。
     state.observer.observe(document.body, { childList: true, subtree: true, characterData: true,
-      attributes: true, attributeFilter: ['href', 'data-href', 'data-who-to-follow', 'src', 'poster', 'data-testid', ...AI_SUBSCRIPTION_PROMO_STATE_ATTRIBUTES] });
+      attributes: true, attributeFilter: ['href', 'data-href', 'data-who-to-follow', 'src', 'poster', 'data-testid',
+        'aria-labelledby', 'aria-current', ...AI_SUBSCRIPTION_PROMO_STATE_ATTRIBUTES] });
   }
 
   function stopCleanupTimer() {

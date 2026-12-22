@@ -16,6 +16,7 @@ const script = instrumentUserscript(`
   dbGetPost, dbDeletePost, markPostViewed, deletePost, recordDownloadedPost, openDb, dbPutPost, dbGetAllPosts, dbDeleteMany, dbGetSetting, dbPutSetting, scheduleCrossTabReload, flushCrossTabReload,
   captureArticle, findStatusArticle, getStatusLink, getAdultSpamInput, backupAll, importPosts, closeBetterXDialog,
   startObserver, scanArticles, installNavigationListener, installProfileDefaultViewLinkRewrite, isSafeRegexSource, keywordRuleMatches,
+  rememberPostNavigationClick,
   harvestXhrResponse, drainNetworkHarvestQueue,
   refreshAuthorLinks, resetAuthorLinksView,
   setPanelView, applySettingsSnapshot, renderNotificationSubscriptions, notificationSubscriptions,
@@ -238,6 +239,98 @@ try {
     } catch(error) {results.push({name,passed:false,error:String(error.stack||error)});}
     finally {await send('Runtime.evaluate',{expression:'window.__nativeDownload?.cleanup()'});}
   }
+  try {
+    await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    await send('Emulation.setTouchEmulationEnabled', { enabled: false, maxTouchPoints: 1 });
+    const evaluate = async expression => {
+      const result = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+      assert.ok(!result.exceptionDetails, JSON.stringify(result.exceptionDetails));
+      return result.result.value;
+    };
+    const read = () => evaluate('__nativeLayoutResize.get()');
+    const point = edge => evaluate(`__nativeLayoutResize.point("${edge}")`);
+    const settings = partial => evaluate(`__nativeLayoutResize.settings(${JSON.stringify(partial)})`);
+    const compare = (actual, expected, message) => assert.ok(actual.every((value, index) => Math.abs(value - expected[index]) <= 1),
+      message + ': ' + JSON.stringify(actual) + ' vs ' + JSON.stringify(expected));
+    const press = async edge => {
+      const p = await point(edge);
+      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...p });
+      await send('Input.dispatchMouseEvent', { type: 'mousePressed', ...p, button: 'left', buttons: 1, clickCount: 1 });
+      return p;
+    };
+    const move = async (p, delta) => {
+      const target = { x: p.x + delta, y: p.y };
+      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...target, button: 'left', buttons: 1 });
+      await sleep(50);
+      return target;
+    };
+    const release = p => send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...p, button: 'left', buttons: 0, clickCount: 1 });
+    const initial = await evaluate('window.__prepareNativeLayoutResize()');
+    assert.deepEqual(initial.visible, ['left', 'right']);
+    const hover = await point('left');
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...hover });
+    await sleep(180);
+    const highlighted = await read();
+    assert.equal(highlighted.cursor, 'ew-resize');
+    assert.equal(highlighted.line, '3px');
+    assert.equal(highlighted.color, 'rgb(29, 155, 240)');
+    const leftEnd = await move(await press('left'), 64);
+    const leftPreview = await read();
+    const leftWidths = [initial.widths[0] + 64, initial.widths[1] - 64, initial.widths[2]];
+    compare(leftPreview.widths, leftWidths, 'The left divider should transfer width from the timeline');
+    assert.equal(leftPreview.auto, true, 'Preview must not persist settings');
+    assert.equal(leftPreview.dragging, true);
+    await release(leftEnd);
+    const leftSaved = await read();
+    compare(leftSaved.widths, leftWidths, 'The left preview must survive release');
+    compare(leftSaved.stored, leftWidths, 'The resized widths must be saved');
+    assert.equal(leftSaved.auto, false);
+    const rightEnd = await move(await press('right'), -80);
+    await release(rightEnd);
+    const rightWidths = [leftWidths[0], leftWidths[1] - 80, leftWidths[2] + 80];
+    compare((await read()).widths, rightWidths, 'The right divider should transfer width from the timeline');
+    compare(await evaluate('__nativeLayoutResize.savedWidths()'), rightWidths, 'Both sidebars and the timeline must persist in IndexedDB');
+    const cancelled = await move(await press('left'), 360);
+    const limited = await read();
+    compare(limited.widths, [rightWidths[0] + rightWidths[1] - 320, 320, rightWidths[2]],
+      'The divider must stop when the timeline reaches its minimum width');
+    await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await release(cancelled);
+    const afterCancel = await read();
+    compare(afterCancel.widths, rightWidths, 'Escape must restore the saved widths');
+    assert.equal(afterCancel.dragging, false);
+    await evaluate('document.querySelector("[data-layout-resize-edge=right]").focus()');
+    await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowRight', code: 'ArrowRight', windowsVirtualKeyCode: 39 });
+    await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'ArrowRight', code: 'ArrowRight', windowsVirtualKeyCode: 39 });
+    compare((await read()).widths, [rightWidths[0], rightWidths[1] + 8, rightWidths[2] - 8], 'Keyboard resizing should save fine adjustments');
+    const resetPoint = await point('left');
+    await send('Input.dispatchMouseEvent', { type: 'mousePressed', ...resetPoint, button: 'left', buttons: 1, clickCount: 2 });
+    await send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...resetPoint, button: 'left', buttons: 0, clickCount: 2 });
+    const reset = await read();
+    assert.equal(reset.auto, true);
+    compare(reset.widths, initial.widths, 'Double-click must restore the native layout');
+    await settings({ layoutHideLeftbar: true });
+    assert.deepEqual((await read()).visible, ['right']);
+    const hiddenStart = await read();
+    await release(await move(await press('right'), -40));
+    compare((await read()).widths, [0, hiddenStart.widths[1] - 40, hiddenStart.widths[2] + 40], 'A visible sidebar can still be resized independently');
+    await settings({ layoutFillCenter: true });
+    assert.deepEqual((await read()).visible, []);
+    await settings({ layoutFillCenter: false, layoutHideLeftbar: false, layoutDragResize: false });
+    assert.deepEqual((await read()).visible, []);
+    await settings({ layoutEnabled: false, layoutDragResize: true });
+    assert.deepEqual((await read()).visible, []);
+    compare((await read()).widths, initial.widths, 'Disabling the layout must restore native widths');
+    await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+    await settings({ layoutEnabled: true, layoutDragResize: true, layoutAutoWidth: true });
+    assert.deepEqual((await read()).visible, []);
+    results.push({ name: 'native desktop layout dividers resize, persist, cancel, reset and respect hidden columns', passed: true });
+  } catch (error) {
+    results.push({ name: 'native desktop layout dividers resize, persist, cancel, reset and respect hidden columns', passed: false, error: String(error.stack || error) });
+  } finally {
+    await send('Runtime.evaluate', { expression: 'window.__nativeLayoutResize?.cleanup(); delete window.__nativeLayoutResize;' });
+  }
   for (const mobile of [false, true]) {
     for (const detail of [false, true]) {
       const name = `native ${mobile ? 'touch' : 'mouse'} opens every ${detail ? 'detail' : 'timeline'} grid photo`;
@@ -293,7 +386,7 @@ try {
   assert.equal(probeCheck.result.value, true, probeCheck.exceptionDetails?.exception?.description);
   results.push({ name: 'compatibility probe distinguishes layout changes, settings and masked reports', passed: true });
   console.log(JSON.stringify(results, null, 2));
-  assert.equal(results.length, 83);
+  assert.equal(results.length, 86);
   assert.ok(results.every(result => result.passed), 'One or more browser regressions failed');
   const errors = await send('Runtime.evaluate', { expression: 'window.__browserErrors', returnByValue: true });
   assert.deepEqual(errors.result.value, [], 'Browser emitted unexpected errors');

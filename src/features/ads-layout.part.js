@@ -508,7 +508,6 @@
     + '[data-icon="icon-logo-grok"], [data-icon="icon-chat"]),'
     + ' > [data-slot="xds-dock-panel"]:is([aria-label="Grok" i], [aria-label="聊天"], [aria-label="Chat" i],'
     + ' [aria-label="チャット"], [aria-label="채팅"]))';
-  const LAYOUT_SHOW_MORE_LABELS = new Set(['显示更多', '顯示更多', 'Show more', 'さらに表示', '더 보기']);
   const LAYOUT_STRUCTURE_SELECTOR = 'main, header[role="banner"], [data-testid="primaryColumn"], '
     + '[data-app-frame], [data-app-frame-nav], [data-app-frame] > div > div > aside';
   const LAYOUT_STRUCTURE_CLASSES = [
@@ -518,7 +517,7 @@
     'BetterX-layout-app-frame', 'BetterX-layout-app-row',
   ];
   const LAYOUT_DOM_CLASSES = [
-    'BetterX-layout-clean-hidden', 'BetterX-layout-showmore-hidden', ...LAYOUT_STRUCTURE_CLASSES,
+    'BetterX-layout-clean-hidden', ...LAYOUT_STRUCTURE_CLASSES,
   ];
 
   function layoutEnhancementsActive() {
@@ -583,7 +582,9 @@
       return rect.width > 0 && rect.height > 0 && getComputedStyle(el).display !== 'none';
     }) || null;
     const row = primary ? primary.parentElement : null;
-    const sidebar = redesignedMain && row?.querySelector(':scope > aside, :scope > [role="complementary"]');
+    const sidebar = row && [...row.children].find(child => child !== primary &&
+      (child.matches('aside, [role="complementary"], [data-testid="sidebarColumn"]') ||
+        child.querySelector('[data-testid="sidebarColumn"]')));
     const navigation = redesignedMain && [...document.querySelectorAll('nav')]
       .find(nav => !nav.closest('main, aside, [role="dialog"], #layers, #BetterX-root')
         && nav.querySelector('a[href="/home"]')
@@ -607,6 +608,9 @@
     }
     if (state.leftbarWidthEl && document.activeElement !== state.leftbarWidthEl && state.detectedLeftbarWidth) {
       state.leftbarWidthEl.value = String(state.detectedLeftbarWidth);
+    }
+    if (state.rightbarWidthEl && document.activeElement !== state.rightbarWidthEl) {
+      state.rightbarWidthEl.value = String(state.detectedRightbarWidth);
     }
   }
 
@@ -664,6 +668,9 @@
       const width = Math.round(leftWidthTarget.getBoundingClientRect().width);
       if (width >= 50 && width <= 600) state.detectedLeftbarWidth = width;
     }
+    if (elements.sidebar && !elements.sidebar.classList.contains('BetterX-layout-sidebar')) {
+      state.detectedRightbarWidth = Math.round(elements.sidebar.getBoundingClientRect().width);
+    }
     updateDetectedLayoutWidthInputs();
   }
 
@@ -699,11 +706,11 @@
 
   function buildLayoutCss(options) {
     const {
-      autoWidth, timelineWidth, leftbarWidth, effectiveLeftbarWidth,
+      autoWidth, timelineWidth, leftbarWidth, rightbarWidth, effectiveLeftbarWidth,
       hideLeftbar, hideSidebar, expandCenter,
     } = options;
     const rules = [
-      '.BetterX-layout-clean-hidden, .BetterX-layout-showmore-hidden { display: none !important; }',
+      '.BetterX-layout-clean-hidden { display: none !important; }',
     ];
 
     if (state.settings.layoutCleanNavigation !== false) {
@@ -720,6 +727,15 @@
     } else {
       if (hideLeftbar) rules.push('header[role="banner"], .BetterX-layout-navigation { display: none !important; }');
       if (hideSidebar) rules.push('[data-testid="sidebarColumn"], .BetterX-layout-sidebar { display: none !important; }');
+      else if (!autoWidth && rightbarWidth) {
+        rules.push(`
+          .BetterX-layout-sidebar {
+            box-sizing: border-box !important; width: ${rightbarWidth}px !important;
+            max-width: ${rightbarWidth}px !important; min-width: 0 !important; flex: 0 0 ${rightbarWidth}px !important;
+          }
+          .BetterX-layout-sidebar [data-testid="sidebarColumn"] { width: 100% !important; max-width: none !important; min-width: 0 !important; }
+        `);
+      }
 
       // X 新版布局中只改 header 内层 div 不一定会释放左栏占位；手动模式同时约束外层 header。
       if (!autoWidth && !hideLeftbar) {
@@ -832,11 +848,11 @@
   }
 
   function buildRedesignedLayoutCss(options) {
-    const { autoWidth, timelineWidth, leftbarWidth, hideLeftbar, hideSidebar, expandCenter, redesignedWidths } = options;
+    const { autoWidth, timelineWidth, leftbarWidth, rightbarWidth, hideLeftbar, hideSidebar, expandCenter, redesignedWidths } = options;
     const visibleLeft = !hideLeftbar && redesignedWidths.left > 0;
     const visibleRight = !hideSidebar && redesignedWidths.right > 0;
     const occupiedLeft = visibleLeft ? (autoWidth ? redesignedWidths.left : leftbarWidth) : 0;
-    const occupiedRight = visibleRight ? redesignedWidths.right : 0;
+    const occupiedRight = visibleRight ? (autoWidth || !rightbarWidth ? redesignedWidths.right : rightbarWidth) : 0;
     const frameLimit = expandCenter ? 'none'
       : 'calc(' + (occupiedLeft + timelineWidth + occupiedRight) + 'px + var(--safe-area-start, 0px) + var(--safe-area-end, 0px))';
     const prefix = '.BetterX-layout-app-frame';
@@ -867,6 +883,7 @@
       }
     `);
     if (hideSidebar) rules.push(prefix + ' .BetterX-layout-sidebar { display: none !important; }');
+    else if (!autoWidth && rightbarWidth) rules.push(prefix + ' .BetterX-layout-sidebar { width: 100% !important; max-width: none !important; }');
     return rules.join('\n');
   }
 
@@ -885,8 +902,8 @@
   }
 
   function applyLayoutDomCleanup(root = document) {
-    getLayoutScopeElements(root, '.BetterX-layout-clean-hidden, .BetterX-layout-showmore-hidden')
-      .forEach((el) => el.classList.remove('BetterX-layout-clean-hidden', 'BetterX-layout-showmore-hidden'));
+    getLayoutScopeElements(root, '.BetterX-layout-clean-hidden')
+      .forEach((el) => el.classList.remove('BetterX-layout-clean-hidden'));
     if (state.settings.layoutCleanNavigation !== false) {
       getLayoutScopeElements(root, 'nav[role="navigation"] div[dir="ltr"]').forEach((item) => {
         const label = (item.textContent || '').trim();
@@ -910,27 +927,247 @@
         }
       });
     }
-    if (state.settings.layoutHideShowMore && !state.settings.autoExpandPostText) {
-      getLayoutScopeElements(root, 'article a[role="link"]').forEach((link) => {
-        if (LAYOUT_SHOW_MORE_LABELS.has((link.textContent || '').trim())) link.classList.add('BetterX-layout-showmore-hidden');
-      });
+  }
+
+  // 两侧分割线只在 PC 端相邻的栏目之间出现，拖动期间预览，结束时才保存。
+  const layoutResizeHandles = new Map();
+  let layoutResizeElements = null;
+  let layoutResizeDrag = null;
+  let layoutResizePositionFrame = null;
+  let layoutResizeListenersInstalled = false;
+
+  function layoutResizeAllowed() {
+    return layoutEnhancementsActive() && state.settings.layoutDragResize && !isMobileBadgeViewport()
+      && !state.settings.layoutFillCenter && !/\/status\/\d+\/(?:photo|video)(?:\/|$)/.test(location.pathname);
+  }
+
+  function layoutResizeDragValid(drag) {
+    return layoutResizeAllowed() && drag.url === location.href && drag.viewportWidth === window.innerWidth
+      && drag.settings === state.settings && drag.elements.primary.isConnected && drag.sideElement.isConnected;
+  }
+
+  function getLayoutResizeMetrics(elements) {
+    const primary = elements?.primary;
+    if (!primary?.isConnected) return null;
+    const center = primary.getBoundingClientRect();
+    if (center.width <= 0 || center.height <= 0) return null;
+    const sides = {};
+    const widths = { center: Math.round(center.width), left: 0, right: 0 };
+    for (const edge of ['left', 'right']) {
+      if (edge === 'left' ? state.settings.layoutHideLeftbar : state.settings.layoutHideSidebar) continue;
+      const element = edge === 'left' ? elements.navigation || elements.leftWidthTarget : elements.sidebar;
+      if (!element?.isConnected) continue;
+      const rect = element.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) continue;
+      // 栏目可能因 RTL 布局而镜像，依据实际位置确定拖动方向。
+      const direction = rect.right <= center.left + 4 ? 1 : rect.left >= center.right - 4 ? -1 : 0;
+      if (!direction) continue;
+      widths[edge] = Math.round(rect.width);
+      sides[edge] = { element, direction, x: direction > 0 ? center.left : center.right };
     }
+    return { center, sides, widths };
+  }
+
+  function getLayoutResizeRange(widths, edge) {
+    const size = widths[edge];
+    const total = size + widths.center;
+    const minSidebar = edge === 'left' ? 72 : 200;
+    const maxSidebar = edge === 'left' ? 500 : 1200;
+    return {
+      min: Math.max(Math.min(size, minSidebar), total - Math.max(3000, widths.center)),
+      max: Math.min(Math.max(size, maxSidebar), total - Math.min(320, widths.center)),
+    };
+  }
+
+  function resizeLayoutWidths(widths, edge, delta) {
+    const range = getLayoutResizeRange(widths, edge);
+    const size = Math.max(range.min, Math.min(range.max, Math.round(widths[edge] + delta)));
+    return { ...widths, [edge]: size, center: widths.center + widths[edge] - size };
+  }
+
+  function positionLayoutResizeHandles() {
+    const metrics = layoutResizeAllowed() && getLayoutResizeMetrics(layoutResizeElements);
+    for (const [edge, handle] of layoutResizeHandles) {
+      const side = metrics && metrics.sides[edge];
+      const top = metrics ? Math.max(0, metrics.center.top) : 0;
+      const bottom = metrics ? Math.min(window.innerHeight, metrics.center.bottom) : 0;
+      handle.hidden = !side || bottom <= top;
+      if (handle.hidden) continue;
+      handle.style.left = side.x + 'px';
+      handle.style.top = top + 'px';
+      handle.style.height = (bottom - top) + 'px';
+      const { min, max } = getLayoutResizeRange(metrics.widths, edge);
+      handle.setAttribute('aria-valuemin', String(min));
+      handle.setAttribute('aria-valuemax', String(max));
+      handle.setAttribute('aria-valuenow', String(metrics.widths[edge]));
+    }
+  }
+
+  function saveLayoutResizeWidths(widths) {
+    // 隐藏的栏位保留原先的设置；填满状态下中栏的宽度由剩余空间决定。
+    const expanded = state.settings.layoutHideLeftbar || state.settings.layoutHideSidebar;
+    setSettingsPartial({
+      layoutAutoWidth: false,
+      leftbarWidth: widths.left || state.settings.leftbarWidth,
+      timelineWidth: expanded ? state.settings.timelineWidth : widths.center,
+      rightbarWidth: widths.right || state.settings.rightbarWidth,
+    });
+  }
+
+  function previewLayoutResize(drag) {
+    if (!layoutResizeDragValid(drag)) { finishLayoutResize(false); return; }
+    const widths = drag.next;
+    const hideLeftbar = state.settings.layoutHideLeftbar;
+    const hideSidebar = state.settings.layoutHideSidebar;
+    const expandCenter = hideLeftbar || hideSidebar;
+    if (!drag.previewed) {
+      bindLayoutStructureClasses(drag.elements, true, expandCenter, true);
+      drag.previewed = true;
+    }
+    const css = buildLayoutCss({
+      autoWidth: false, timelineWidth: widths.center, leftbarWidth: widths.left,
+      rightbarWidth: widths.right, effectiveLeftbarWidth: widths.left,
+      hideLeftbar, hideSidebar, expandCenter,
+      redesignedWidths: drag.elements.frame ? {
+        timeline: widths.center, left: widths.left, right: widths.right,
+      } : null,
+    });
+    const style = ensureLayoutStyle();
+    if (style.textContent !== css) style.textContent = css;
+    positionLayoutResizeHandles();
+  }
+
+  function finishLayoutResize(commit, refresh = true) {
+    const drag = layoutResizeDrag;
+    if (!drag) return;
+    layoutResizeDrag = null;
+    if (drag.frame !== null) cancelAnimationFrame(drag.frame);
+    drag.handle.removeAttribute('data-dragging');
+    document.documentElement.classList.remove('BetterX-layout-resizing');
+    try { drag.handle.releasePointerCapture(drag.pointerId); } catch (err) {}
+    if (commit && layoutResizeDragValid(drag) && drag.next[drag.edge] !== drag.widths[drag.edge]) {
+      saveLayoutResizeWidths(drag.next);
+    } else if (refresh && drag.previewed) applyLayoutEnhancements();
+  }
+
+  function syncLayoutResizeHandles(elements) {
+    layoutResizeElements = layoutResizeAllowed() && elements?.primary ? elements : null;
+    if (!layoutResizeElements) {
+      for (const handle of layoutResizeHandles.values()) handle.remove();
+      layoutResizeHandles.clear();
+      return;
+    }
+    if (!layoutResizeListenersInstalled) {
+      layoutResizeListenersInstalled = true;
+      window.addEventListener('scroll', () => {
+        if (!layoutResizeElements || layoutResizePositionFrame !== null) return;
+        layoutResizePositionFrame = requestAnimationFrame(() => {
+          layoutResizePositionFrame = null;
+          positionLayoutResizeHandles();
+        });
+      }, { capture: true, passive: true });
+      window.addEventListener('resize', () => finishLayoutResize(false));
+      window.addEventListener('blur', () => finishLayoutResize(false));
+      window.addEventListener('keydown', event => {
+        if (layoutResizeDrag && event.key === 'Escape') {
+          event.preventDefault();
+          finishLayoutResize(false);
+        }
+      }, true);
+    }
+    for (const edge of ['left', 'right']) {
+      if (layoutResizeHandles.has(edge)) continue;
+      const handle = document.createElement('div');
+      handle.className = 'BetterX-layout-resize-handle';
+      handle.dataset.layoutResizeEdge = edge;
+      handle.setAttribute('role', 'separator');
+      handle.setAttribute('aria-orientation', 'vertical');
+      const label = uiText(edge === 'left' ? '调整左侧栏宽度' : '调整右侧栏宽度');
+      handle.setAttribute('aria-label', label);
+      handle.title = label;
+      handle.tabIndex = 0;
+      handle.hidden = true;
+      handle.addEventListener('pointerdown', event => {
+        if (event.button !== 0 || layoutResizeDrag || !layoutResizeAllowed()) return;
+        const current = getLayoutElements();
+        const metrics = getLayoutResizeMetrics(current);
+        const side = metrics?.sides[edge];
+        if (!side) return;
+        event.preventDefault();
+        event.stopPropagation();
+        layoutResizeElements = current;
+        layoutResizeDrag = {
+          edge, handle, pointerId: event.pointerId, startX: event.clientX, direction: side.direction,
+          elements: current, sideElement: side.element, widths: metrics.widths, next: metrics.widths,
+          settings: state.settings, url: location.href, viewportWidth: window.innerWidth,
+          frame: null, previewed: false,
+        };
+        handle.setAttribute('data-dragging', '');
+        document.documentElement.classList.add('BetterX-layout-resizing');
+        try { handle.setPointerCapture(event.pointerId); } catch (err) {}
+      });
+      handle.addEventListener('pointermove', event => {
+        const drag = layoutResizeDrag;
+        if (drag?.handle !== handle || drag.pointerId !== event.pointerId) return;
+        event.preventDefault();
+        drag.next = resizeLayoutWidths(drag.widths, edge, (event.clientX - drag.startX) * drag.direction);
+        if (drag.frame === null) drag.frame = requestAnimationFrame(() => {
+          drag.frame = null;
+          if (layoutResizeDrag === drag) previewLayoutResize(drag);
+        });
+      });
+      handle.addEventListener('pointerup', event => {
+        const drag = layoutResizeDrag;
+        if (drag?.handle !== handle || drag.pointerId !== event.pointerId) return;
+        drag.next = resizeLayoutWidths(drag.widths, edge, (event.clientX - drag.startX) * drag.direction);
+        finishLayoutResize(true);
+      });
+      for (const type of ['pointercancel', 'lostpointercapture']) handle.addEventListener(type, event => {
+        if (layoutResizeDrag?.handle === handle && layoutResizeDrag.pointerId === event.pointerId) finishLayoutResize(false);
+      });
+      handle.addEventListener('dblclick', event => {
+        event.preventDefault();
+        event.stopPropagation();
+        setSettingsPartial({ layoutAutoWidth: true });
+      });
+      handle.addEventListener('keydown', event => {
+        if (!['ArrowLeft', 'ArrowRight'].includes(event.key) || !layoutResizeAllowed() || layoutResizeDrag) return;
+        const metrics = getLayoutResizeMetrics(getLayoutElements());
+        const side = metrics?.sides[edge];
+        if (!side) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const delta = (event.key === 'ArrowRight' ? 1 : -1) * side.direction * (event.shiftKey ? 32 : 8);
+        const next = resizeLayoutWidths(metrics.widths, edge, delta);
+        if (next[edge] !== metrics.widths[edge]) saveLayoutResizeWidths(next);
+      });
+      document.body.appendChild(handle);
+      layoutResizeHandles.set(edge, handle);
+    }
+    positionLayoutResizeHandles();
   }
 
   function applyLayoutEnhancements() {
     if (!document.documentElement) return;
+    if (layoutResizeDrag) {
+      const drag = layoutResizeDrag;
+      if (layoutResizeDragValid(drag)) return;
+      finishLayoutResize(false, false);
+    }
     const style = ensureLayoutStyle();
     if (!layoutEnhancementsActive()) {
       style.textContent = '';
       lastLayoutPrimary = null;
       observeRedesignedLayoutWidths(null);
       clearLayoutDomClasses();
+      syncLayoutResizeHandles(null);
       return;
     }
 
     const autoWidth = state.settings.layoutAutoWidth !== false;
     const timelineWidth = clampInt(state.settings.timelineWidth, 100, 3000, DEFAULT_SETTINGS.timelineWidth);
     const leftbarWidth = clampInt(state.settings.leftbarWidth, 50, 500, DEFAULT_SETTINGS.leftbarWidth);
+    const rightbarWidth = clampInt(state.settings.rightbarWidth, 0, 1200, DEFAULT_SETTINGS.rightbarWidth);
     const fillCenter = !!state.settings.layoutFillCenter;
     const hideLeftbar = fillCenter || !!state.settings.layoutHideLeftbar;
     const hideSidebar = fillCenter || !!state.settings.layoutHideSidebar;
@@ -947,6 +1184,7 @@
     if (autoWidth && redesignedWidths) {
       if (redesignedWidths.timeline >= 100 && redesignedWidths.timeline <= 3000) state.detectedTimelineWidth = redesignedWidths.timeline;
       if (redesignedWidths.left >= 50 && redesignedWidths.left <= 600) state.detectedLeftbarWidth = redesignedWidths.left;
+      state.detectedRightbarWidth = redesignedWidths.right;
       updateDetectedLayoutWidthInputs();
     } else if (autoWidth) detectNativeLayoutWidths(elements);
     const effectiveLeftbarWidth = autoWidth
@@ -954,12 +1192,13 @@
       : leftbarWidth;
     bindLayoutStructureClasses(elements, needsStructure, expandCenter, !autoWidth);
     const css = buildLayoutCss({
-      autoWidth, timelineWidth, leftbarWidth, effectiveLeftbarWidth,
+      autoWidth, timelineWidth, leftbarWidth, rightbarWidth, effectiveLeftbarWidth,
       hideLeftbar, hideSidebar, expandCenter, redesignedWidths,
     });
     if (style.textContent !== css) style.textContent = css;
     observeRedesignedLayoutWidths(elements);
     applyLayoutDomCleanup();
+    syncLayoutResizeHandles(elements);
   }
 
   // ── 内容净化：黄推 / 成人引流机器人 ─────────────────────────────────

@@ -939,6 +939,8 @@
     syncInactiveInput(state.leftbarWidthEl,
       state.settings.layoutAutoWidth !== false && state.detectedLeftbarWidth
         ? state.detectedLeftbarWidth : (state.settings.leftbarWidth || DEFAULT_SETTINGS.leftbarWidth));
+    syncInactiveInput(state.rightbarWidthEl,
+      state.settings.layoutAutoWidth !== false ? state.detectedRightbarWidth : state.settings.rightbarWidth);
     updateAdultSpamCount();
     if (state.mediaDownloadEl) state.mediaDownloadEl.checked = !!state.settings.mediaDownload;
     if (state.downloadZipEl) state.downloadZipEl.checked = state.settings.downloadZip !== false;

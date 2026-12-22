@@ -478,14 +478,14 @@
     return header && isOwnPostMetadata(article, header) ? header : null;
   }
 
-  function getRedesignedDetailPostLink(article) {
+  function getRedesignedDetailPostLink(article, requireCurrentStatus = true) {
     // 新版详情页焦点帖没有时间线外壳；其原生时间链接会标记为当前页面。
     const statusId = extractStatusIdFromUrl(location.pathname);
-    if (!statusId || !article?.querySelectorAll || article.closest?.(REDESIGNED_POST_CARD)) return null;
+    if ((requireCurrentStatus && !statusId) || !article?.querySelectorAll || article.closest?.(REDESIGNED_POST_CARD)) return null;
     return getPostElements(article, 'a[aria-current="page"][data-base-ui-tooltip-trigger][href*="/status/"]')
       .find(link => {
         const href = link.getAttribute('href');
-        return /\/status\/\d+\/?(?:[?#]|$)/.test(href) && extractStatusIdFromUrl(href) === statusId
+        return /\/status\/\d+\/?(?:[?#]|$)/.test(href) && (!requireCurrentStatus || extractStatusIdFromUrl(href) === statusId)
           && isOwnPostMetadata(article, link);
       }) || null;
   }

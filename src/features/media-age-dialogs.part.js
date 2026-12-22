@@ -1,6 +1,10 @@
   const MEDIA_GRID_OVERFLOW_ATTRIBUTE = 'data-betterx-media-grid-overflow';
   const REDESIGNED_MEDIA_LIST = 'div[class~="snap-x"][class~="overflow-x-auto"]';
-  const MEDIA_GRID_COUNT_CLASSES = ['BetterX-media-grid-count-2', 'BetterX-media-grid-count-3', 'BetterX-media-grid-count-4'];
+  const MEDIA_GRID_COUNT_ATTRIBUTE = 'data-betterx-media-grid-count';
+  const REDESIGNED_GRID_SELECTOR = REDESIGNED_MEDIA_LIST + ', div[' + MEDIA_GRID_COUNT_ATTRIBUTE + ']';
+  const MEDIA_GRID_LIST_SELECTOR = '[data-testid="ScrollSnap-List"], ' + REDESIGNED_GRID_SELECTOR;
+  const MEDIA_GRID_FRAME_ATTRIBUTE = 'data-betterx-media-grid-frame';
+  const MEDIA_GRID_BOX_ATTRIBUTE = 'data-betterx-media-grid-box';
 
   function getArticlesFromScope(scope) {
     const root = (scope && scope.querySelectorAll) ? scope : document;
@@ -9,13 +13,9 @@
 
   function removeMediaGridLayout(scope) {
     const root = (scope && scope.querySelectorAll) ? scope : document;
-    root.querySelectorAll('.BetterX-media-grid, .BetterX-redesigned-media-grid').forEach((el) => {
-      el.classList.remove('BetterX-media-grid', 'BetterX-redesigned-media-grid', ...MEDIA_GRID_COUNT_CLASSES);
-    });
-    root.querySelectorAll('.BetterX-media-grid-box, .BetterX-redesigned-media-grid-frame')
-      .forEach((el) => el.classList.remove('BetterX-media-grid-box', 'BetterX-redesigned-media-grid-frame'));
-    root.querySelectorAll('[' + MEDIA_GRID_OVERFLOW_ATTRIBUTE + ']')
-      .forEach((el) => el.removeAttribute(MEDIA_GRID_OVERFLOW_ATTRIBUTE));
+    for (const attribute of [MEDIA_GRID_COUNT_ATTRIBUTE, MEDIA_GRID_FRAME_ATTRIBUTE, MEDIA_GRID_BOX_ATTRIBUTE, MEDIA_GRID_OVERFLOW_ATTRIBUTE]) {
+      root.querySelectorAll('[' + attribute + ']').forEach(el => el.removeAttribute(attribute));
+    }
   }
 
   function updateMediaGridOverflow(list, items, enabled) {
@@ -33,48 +33,62 @@
 
   function restoreRedesignedMediaGrid(article) {
     const attachments = getRedesignedPostLabel(article.closest(REDESIGNED_POST_CARD), '-attachments');
-    const detail = attachments ? null : getRedesignedDetailPostLink(article);
+    // 图片查看层及退回时间线期间 URL 会先变化，仍挂载的详情媒体应保留网格。
+    const detail = attachments ? null : getRedesignedDetailPostLink(article, false);
     const scope = attachments?.closest('article') === article ? attachments : detail ? article : null;
     const detailId = extractStatusIdFromUrl(detail?.getAttribute('href'));
-    const list = scope && getPostElements(article, REDESIGNED_MEDIA_LIST, scope).find(candidate =>
+    const markedLists = getPostElements(article, 'div[' + MEDIA_GRID_COUNT_ATTRIBUTE + ']');
+    const candidates = scope ? getPostElements(article, REDESIGNED_GRID_SELECTOR, scope) : markedLists;
+    const list = candidates.find(candidate =>
       !candidate.closest('form') && candidate.children.length > 1 && [...candidate.children].every(item => {
         if (item.querySelector('video')) return true;
-        const image = item.querySelector('a[data-engagement-action="media"] img');
-        return image && (!detailId || extractStatusIdFromUrl(image.closest('a').getAttribute('href')) === detailId);
+        const photo = item.querySelector('a[data-engagement-action="media"][href*="/photo/"]');
+        return photo && (!detailId || extractStatusIdFromUrl(photo.getAttribute('href')) === detailId);
       }));
     const carousel = list?.closest('div[class~="group/slides"]');
     const frame = carousel?.closest('div[style*="padding-bottom"]');
     const items = list ? [...list.children] : [];
     // 只改写该帖附件中的媒体轮播，保留 X 原有的图片链接、播放器和交互。
-    const enabled = Boolean(frame && scope.contains(frame) && list.parentElement.parentElement === carousel && items.length > 1);
-    for (const marked of getPostElements(article, '.BetterX-redesigned-media-grid')) {
+    const enabled = Boolean(frame && (scope || article).contains(frame) && list.parentElement.parentElement === carousel && items.length > 1);
+    for (const marked of markedLists) {
       if (enabled && marked === list) continue;
-      marked.classList.remove('BetterX-redesigned-media-grid', ...MEDIA_GRID_COUNT_CLASSES);
+      marked.removeAttribute(MEDIA_GRID_COUNT_ATTRIBUTE);
       updateMediaGridOverflow(marked, [], false);
     }
-    for (const marked of getPostElements(article, '.BetterX-redesigned-media-grid-frame')) {
-      if (!enabled || marked !== frame) marked.classList.remove('BetterX-redesigned-media-grid-frame');
+    for (const marked of getPostElements(article, '[' + MEDIA_GRID_FRAME_ATTRIBUTE + ']')) {
+      if (!enabled || marked !== frame) marked.removeAttribute(MEDIA_GRID_FRAME_ATTRIBUTE);
     }
     if (!enabled) return;
-    list.classList.add('BetterX-redesigned-media-grid');
-    MEDIA_GRID_COUNT_CLASSES.forEach((name, index) => list.classList.toggle(name, index === Math.min(items.length, 4) - 2));
-    frame.classList.add('BetterX-redesigned-media-grid-frame');
+    // React 在导航和查看图片时会重写 className；独立的数据属性可以跨这类重绘保留。
+    const count = String(Math.min(items.length, 4));
+    if (list.getAttribute(MEDIA_GRID_COUNT_ATTRIBUTE) !== count) list.setAttribute(MEDIA_GRID_COUNT_ATTRIBUTE, count);
+    if (!frame.hasAttribute(MEDIA_GRID_FRAME_ATTRIBUTE)) frame.setAttribute(MEDIA_GRID_FRAME_ATTRIBUTE, '');
     updateMediaGridOverflow(list, items, true);
   }
 
   function restoreMediaGridInArticle(article) {
     if (!article || article.closest('#BetterX-root')) return;
-    article.querySelectorAll('[data-testid="ScrollSnap-List"]').forEach((list) => {
+    const activeNavs = new Set();
+    const activeBoxes = new Set();
+    getPostElements(article, '[data-testid="ScrollSnap-List"]').forEach((list) => {
       const items = [...list.children].filter((child) => child.getAttribute('role') === 'presentation');
       const nav = list.closest('nav[role="navigation"]');
-      updateMediaGridOverflow(list, items, Boolean(nav));
-      if (!nav) return;
-      nav.classList.remove('BetterX-media-grid', 'BetterX-media-grid-count-2', 'BetterX-media-grid-count-3', 'BetterX-media-grid-count-4');
-      if (nav.parentElement) nav.parentElement.classList.remove('BetterX-media-grid-box');
-      if (items.length < 2) return;
-      nav.classList.add('BetterX-media-grid', `BetterX-media-grid-count-${Math.min(items.length, 4)}`);
-      if (nav.parentElement) nav.parentElement.classList.add('BetterX-media-grid-box');
+      updateMediaGridOverflow(list, items, Boolean(nav && items.length > 1));
+      if (!nav || items.length < 2) return;
+      activeNavs.add(nav);
+      const count = String(Math.min(items.length, 4));
+      if (nav.getAttribute(MEDIA_GRID_COUNT_ATTRIBUTE) !== count) nav.setAttribute(MEDIA_GRID_COUNT_ATTRIBUTE, count);
+      if (nav.parentElement) {
+        activeBoxes.add(nav.parentElement);
+        if (!nav.parentElement.hasAttribute(MEDIA_GRID_BOX_ATTRIBUTE)) nav.parentElement.setAttribute(MEDIA_GRID_BOX_ATTRIBUTE, '');
+      }
     });
+    for (const nav of getPostElements(article, 'nav[' + MEDIA_GRID_COUNT_ATTRIBUTE + ']')) {
+      if (!activeNavs.has(nav)) nav.removeAttribute(MEDIA_GRID_COUNT_ATTRIBUTE);
+    }
+    for (const box of getPostElements(article, '[' + MEDIA_GRID_BOX_ATTRIBUTE + ']')) {
+      if (!activeBoxes.has(box)) box.removeAttribute(MEDIA_GRID_BOX_ATTRIBUTE);
+    }
     restoreRedesignedMediaGrid(article);
   }
 

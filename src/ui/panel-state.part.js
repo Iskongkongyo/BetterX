@@ -26,7 +26,7 @@
     }
 
     const manualWidthDisabled = layoutDisabled || state.settings.layoutAutoWidth !== false;
-    [state.timelineWidthEl, state.leftbarWidthEl].forEach((control) => {
+    [state.timelineWidthEl, state.leftbarWidthEl, state.rightbarWidthEl].forEach((control) => {
       if (control) control.disabled = manualWidthDisabled;
     });
     const saveLayoutButton = state.panelEl.querySelector('[data-action="save-layout"]');
@@ -940,7 +940,9 @@
     'save-layout': () => {
       const timelineWidth = readIntegerSetting(state.timelineWidthEl, 'timelineWidth');
       const leftbarWidth = readIntegerSetting(state.leftbarWidthEl, 'leftbarWidth');
-      setSettingsPartial({ layoutAutoWidth: false, timelineWidth, leftbarWidth });
+      const rightbarWidth = isMobileBadgeViewport()
+        ? state.settings.rightbarWidth : readIntegerSetting(state.rightbarWidthEl, 'rightbarWidth');
+      setSettingsPartial({ layoutAutoWidth: false, timelineWidth, leftbarWidth, rightbarWidth });
       showToast('✓ 已切换为手动宽度并应用');
     },
     'edit-note': ({ id }) => {
@@ -984,7 +986,7 @@
     adultSpamWhitelistTagsEl: 'adultspam-whitelist-tags', adultSpamCountEl: 'adultspam-count',
     notificationListEl: 'notification-list', notificationStatusEl: 'notification-status',
     notificationSearchEl: 'notification-search', timelineWidthEl: 'timeline-width',
-    leftbarWidthEl: 'leftbar-width', firefoxCompatibilityEl: 'firefox-compat',
+    leftbarWidthEl: 'leftbar-width', rightbarWidthEl: 'rightbar-width', firefoxCompatibilityEl: 'firefox-compat',
     hideAppBadgeEl: 'hide-app-badge', postLimitWarningEl: 'post-limit-warning',
     useMobileBadgeHandleEl: 'mobile-badge-handle', menuEl: 'menu',
     downloadAdvancedDetailsEl: 'download-advanced', downloadAdvancedStateEl: 'download-advanced-state',
